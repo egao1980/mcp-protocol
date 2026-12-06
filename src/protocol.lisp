@@ -244,8 +244,19 @@ transport chooses the id, as in 0.3."
     (unless (gethash "resultType" obj)
       (setf (gethash "resultType" obj) "complete"))
     (when extra-meta
-      (setf (gethash "_meta" obj) extra-meta)))
+      (setf (gethash "_meta" obj) (%merge-meta (gethash "_meta" obj) extra-meta))))
   obj)
+
+(defun %merge-meta (own extra)
+  "0.6.0 (#22): a fresh _meta with OWN's keys (hash table or alist), then
+EXTRA's (server-owned keys win). OWN itself is not written to."
+  (let ((h (make-hash-table :test 'equal)))
+    (cond ((hash-table-p own)
+           (maphash (lambda (k v) (setf (gethash k h) v)) own))
+          ((consp own)
+           (loop for (k . v) in own do (setf (gethash k h) v))))
+    (maphash (lambda (k v) (setf (gethash k h) v)) extra)
+    h))
 
 (defun %server-result-meta (server)
   (json-object "io.modelcontextprotocol/serverInfo" (%server-info server)))
@@ -419,7 +430,7 @@ transport chooses the id, as in 0.3."
 (defgeneric call-tool (peer name arguments &key))
 (defgeneric list-resources (peer &key cursor))
 (defgeneric read-resource (peer uri &key))
-(defgeneric list-prompts (peer &key))
+(defgeneric list-prompts (peer &key cursor))
 (defgeneric get-prompt (peer name &key arguments))
 
 (defmethod list-tools :around (peer &rest args)
@@ -518,7 +529,8 @@ transport chooses the id, as in 0.3."
           (t (error 'mcp-error :message (format nil "unknown resource ~s" uri)
                                :code rpc-protocol:+invalid-params+)))))
 
-(defmethod list-prompts ((server mcp-server) &key)
+(defmethod list-prompts ((server mcp-server) &key cursor)
+  (declare (ignore cursor))
   (loop for p being the hash-values of (mcp-server-prompts server)
         collect p))
 
@@ -542,9 +554,8 @@ transport chooses the id, as in 0.3."
   (let* ((result (%rpc-call client "tools/list"
                             (json-object "cursor" (or cursor :omit))
                             :timeout timeout))
-         (next (param result "nextCursor")))
-    (values (%vec-map (param result "tools") #'%parse-tool)
-            (and (stringp next) next))))
+         (next (%next-cursor result)))
+    (values (%vec-map (param result "tools") #'%parse-tool) next)))
 
 (defmethod call-tool ((client mcp-client) name arguments &key timeout)
   "tools/call NAME, answering input_required rounds until the tool is done
@@ -553,33 +564,44 @@ answers given so far and the latest requestState, each with the full TIMEOUT,
 up to the round limit; then MCP-ERROR."
   (%call-tool-rounds client name arguments timeout))
 
+(defun %next-cursor (result)
+  (let ((next (param result "nextCursor")))
+    (and (stringp next) next)))
+
 (defmethod list-resources ((client mcp-client) &key cursor)
+  "→ (values RESOURCES NEXT-CURSOR); NEXT-CURSOR is NIL on the last page (0.6.0)."
   (let ((result (%rpc-call client "resources/list"
                            (json-object "cursor" (or cursor :omit)))))
-    (%vec-map (param result "resources") #'%parse-resource)))
+    (values (%vec-map (param result "resources") #'%parse-resource)
+            (%next-cursor result))))
 
 (defmethod read-resource ((client mcp-client) uri &key)
   (%rpc-call client "resources/read" (json-object "uri" uri)))
 
-(defmethod list-prompts ((client mcp-client) &key)
-  (let ((result (%rpc-call client "prompts/list" (json-object))))
-    (%vec-map (param result "prompts") #'%parse-prompt)))
+(defmethod list-prompts ((client mcp-client) &key cursor)
+  "→ (values PROMPTS NEXT-CURSOR); NEXT-CURSOR is NIL on the last page (0.6.0)."
+  (let ((result (%rpc-call client "prompts/list"
+                           (json-object "cursor" (or cursor :omit)))))
+    (values (%vec-map (param result "prompts") #'%parse-prompt)
+            (%next-cursor result))))
 
 (defmethod get-prompt ((client mcp-client) name &key arguments)
   (%rpc-call client "prompts/get"
              (json-object "name" name "arguments" (or arguments :omit))))
 
 (defmethod list-resource-templates ((client mcp-client) &key cursor)
+  "→ (values TEMPLATES NEXT-CURSOR); NEXT-CURSOR is NIL on the last page (0.6.0)."
   (let ((result (%rpc-call client "resources/templates/list"
                            (json-object "cursor" (or cursor :omit)))))
-    (%vec-map (param result "resourceTemplates")
-              (lambda (obj)
-                (make-mcp-resource-template
-                 (param obj "uriTemplate")
-                 :name (param obj "name")
-                 :title (param obj "title")
-                 :description (param obj "description")
-                 :mime-type (param obj "mimeType"))))))
+    (values (%vec-map (param result "resourceTemplates")
+                      (lambda (obj)
+                        (make-mcp-resource-template
+                         (param obj "uriTemplate")
+                         :name (param obj "name")
+                         :title (param obj "title")
+                         :description (param obj "description")
+                         :mime-type (param obj "mimeType"))))
+            (%next-cursor result))))
 
 (defmethod complete ((client mcp-client) ref argument &key context)
   (%rpc-call client "completion/complete"
@@ -694,7 +716,8 @@ up to the round limit; then MCP-ERROR."
                                      "nextCursor" (or next :omit))))))
               ((string= method "prompts/list")
                (multiple-value-bind (vec next)
-                   (%paged-catalog (list-prompts server) #'%prompt-json
+                   (%paged-catalog (list-prompts server :cursor (param params "cursor"))
+                                   #'%prompt-json
                                    (param params "cursor"))
                  (done (%with-cache
                         (json-object "prompts" vec "nextCursor" (or next :omit))))))
