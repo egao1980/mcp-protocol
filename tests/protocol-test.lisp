@@ -559,3 +559,78 @@
     (ok (typep c 'mcp-protocol:mcp-error))
     (ok (and c (eql rpc-protocol:+invalid-params+ (mcp-protocol:mcp-error-code c))))
     (ok (and c (typep (mcp-protocol:mcp-error-cause c) 'encoding-protocol:encoding-error)))))
+
+;;; 0.6.0 (#21): every catalog client method → (values ITEMS NEXT-CURSOR) and
+;;; takes :cursor, so a caller can walk all pages.
+(defun %two-of-each-server ()
+  (let ((server (make-instance 'mcp-protocol:mcp-server :name "two" :version "0")))
+    (dolist (n '("a" "b"))
+      (mcp-protocol:register-prompt server (mcp-protocol:make-mcp-prompt n))
+      (mcp-protocol:register-resource
+       server (mcp-protocol:make-mcp-resource (format nil "memo://~a" n) :name n))
+      (mcp-protocol:register-resource-template
+       server (mcp-protocol:make-mcp-resource-template (format nil "memo://~a/{id}" n)
+                                                       :name n)))
+    server))
+
+(defun %two-pages (fn key)
+  "FN CURSOR → (values ITEMS NEXT). → (KEYS N1 NEXT1 N2 NEXT2) over two pages."
+  (multiple-value-bind (p1 c1) (funcall fn nil)
+    (multiple-value-bind (p2 c2) (funcall fn c1)
+      (list (mapcar key (append p1 p2)) (length p1) c1 (length p2) c2))))
+
+(defun %catalog-page (kind client cursor)
+  (ecase kind
+    (:prompts (mcp-protocol:list-prompts client :cursor cursor))
+    (:resources (mcp-protocol:list-resources client :cursor cursor))
+    (:templates (mcp-protocol:list-resource-templates client :cursor cursor))))
+
+(defun %catalog-key (kind item)
+  (ecase kind
+    (:prompts (mcp-protocol:mcp-prompt-name item))
+    (:resources (mcp-protocol:mcp-resource-uri item))
+    (:templates (mcp-protocol:mcp-resource-template-uri item))))
+
+(deftest-parametrize catalog-client-pages
+    ((kind expected)
+     (:prompts (quote ("a" "b")))
+     (:resources (quote ("memo://a" "memo://b")))
+     (:templates (quote ("memo://a/{id}" "memo://b/{id}"))))
+  (let* ((server (%two-of-each-server))
+         (transport (rpc-backend-inprocess:make-inprocess-rpc-transport))
+         (client (make-instance 'mcp-protocol:mcp-client :transport transport
+                                                          :name "c" :version "0"))
+         (mcp-protocol:*mcp-page-size* 1))
+    (mcp-protocol:serve-mcp server :transport transport)
+    (mcp-protocol:mcp-initialize client)
+    (destructuring-bind (keys n1 c1 n2 c2)
+        (%two-pages (lambda (cur) (%catalog-page kind client cur))
+                    (lambda (item) (%catalog-key kind item)))
+      (ok (eql 1 n1))
+      (ok (stringp c1))
+      (ok (eql 1 n2))
+      (ok (null c2))
+      (ok (equal expected (sort keys #'string<))))))
+
+;;; 0.6.0 (#22): the server's serverInfo joins a tool's own result _meta.
+(deftest tools-call-keeps-tool-meta
+  (multiple-value-bind (client server) (%wired)
+    (let ((app-meta (mcp-protocol:json-object "x.example/marker" "kept")))
+      (mcp-protocol:register-tool
+       server
+       (mcp-protocol:make-mcp-tool
+        "meta" :input-schema (mcp-protocol:json-object "type" "object")
+        :handler (lambda (args)
+                   (declare (ignore args))
+                   (let ((r (mcp-protocol:tool-result
+                             (list (mcp-protocol:make-text-content "m")))))
+                     (setf (gethash "_meta" r) app-meta)
+                     r))))
+      (mcp-protocol:mcp-initialize client)
+      (let ((meta (gethash "_meta" (mcp-protocol:call-tool client "meta"
+                                                           (mcp-protocol:json-object)))))
+        (ok (equal "kept" (gethash "x.example/marker" meta)))
+        (ok (equal "test-server"
+                   (gethash "name" (gethash "io.modelcontextprotocol/serverInfo" meta)))))
+      ;; the handler's own object is not written to
+      (ok (null (gethash "io.modelcontextprotocol/serverInfo" app-meta))))))

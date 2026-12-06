@@ -52,6 +52,11 @@ Rules: the header of `src/host.lisp`.
 - **MRTR, server side.** While `tools/call` is handled, `*mcp-input-responses*` and `*mcp-request-state*` hold the request's `inputResponses` / `requestState`. A tool re-runs from the top on every round. `request-sampling` / `request-elicitation` / `request-roots` return an answer that is there instead of signalling; `mcp-input-response id` → `(values value present-p)`.
 - **MRTR, client side.** `call-tool` answers `input_required` rounds through `fulfill-input-requests`. Each round carries every answer so far (merged by id, the later wins) and the latest `requestState`, with the full `:timeout`. After `+max-input-rounds+` (10) rounds it signals `mcp-error` (-32603, "tools/call NAME still needs input after N rounds"). A handler's `mcp-error` (a refusal) ends `call-tool` with that error. Note that `with-auto-retry` retries any `mcp-error`, these included.
 
+### 0.6.0: catalog cursors, tool _meta
+
+- `list-prompts`, `list-resources` and `list-resource-templates` on a client → `(values ITEMS NEXT-CURSOR)`, like `list-tools`. All take `:cursor`; `list-prompts` gained it (#21). NEXT-CURSOR is NIL on the last page.
+- A 2026-07-28 result keeps its own `_meta` keys; the server adds `io.modelcontextprotocol/serverInfo` to them instead of replacing the object (#22).
+
 Brief: [cl-stack/docs/capabilities/mcp.md](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/mcp.md). Tracks [cl-stack#185](https://github.com/egao1980/cl-stack/issues/185).
 
 ## License
