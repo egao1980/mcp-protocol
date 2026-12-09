@@ -1,7 +1,7 @@
 (defsystem "mcp-protocol"
   :version "0.6.0"
   :description "CLOS MCP client/server protocol (2026-07-28 + 2025-11-25 dual-era)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("rpc-protocol"
                "schema-protocol"
