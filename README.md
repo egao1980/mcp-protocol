@@ -50,12 +50,18 @@ Rules: the header of `src/host.lisp`.
 
 - **Capabilities from handlers.** A client without `:capabilities` advertises what it can answer: `sampling: {}` (a sampling handler), `elicitation: {form: {}}` (an elicitation handler), `roots: {}` (roots). They go in the 2025-11-25 `initialize` and every 2026-07-28 request's `_meta`. `mcp-client-default-capabilities` returns them. Explicit `:capabilities` replace them whole; to extend them, start from `(mcp-client-default-capabilities client)`.
 - **MRTR, server side.** While `tools/call` is handled, `*mcp-input-responses*` and `*mcp-request-state*` hold the request's `inputResponses` / `requestState`. A tool re-runs from the top on every round. `request-sampling` / `request-elicitation` / `request-roots` return an answer that is there instead of signalling; `mcp-input-response id` → `(values value present-p)`.
-- **MRTR, client side.** `call-tool` answers `input_required` rounds through `fulfill-input-requests`. Each round carries every answer so far (merged by id, the later wins) and the latest `requestState`, with the full `:timeout`. After `+max-input-rounds+` (10) rounds it signals `mcp-error` (-32603, "tools/call NAME still needs input after N rounds"). A handler's `mcp-error` (a refusal) ends `call-tool` with that error. Note that `with-auto-retry` retries any `mcp-error`, these included.
+- **MRTR, client side.** `call-tool` answers `input_required` rounds through `fulfill-input-requests`. Each round carries every answer so far (merged by id, the later wins) and the latest `requestState`, with the full `:timeout`. After `+max-input-rounds+` (10) rounds it signals `mcp-error` (-32603, "tools/call NAME still needs input after N rounds"). A handler's `mcp-error` (a refusal) ends `call-tool` with that error. `with-auto-retry` does not retry these (0.7.0).
 
 ### 0.6.0: catalog cursors, tool _meta
 
 - `list-prompts`, `list-resources` and `list-resource-templates` on a client → `(values ITEMS NEXT-CURSOR)`, like `list-tools`. All take `:cursor`; `list-prompts` gained it (#21). NEXT-CURSOR is NIL on the last page.
 - A 2026-07-28 result keeps its own `_meta` keys; the server adds `io.modelcontextprotocol/serverInfo` to them instead of replacing the object (#22).
+
+### 0.7.0: bounded auto-retry (#19)
+
+- `(with-auto-retry (&key (max 3) (test #'mcp-retryable-p)) body…)` retries an `mcp-error` only when TEST is true, at most MAX times; then the error goes on. Was: every `mcp-error`, no bound. The old `(with-auto-retry body…)` form must add `()`.
+- `mcp-retryable-p` (GF): T for `mcp-timeout`, NIL otherwise (a server or handler error fails the same way again). Add methods for your own transient errors.
+- `call-with-auto-retry thunk &key max test` is the function form. The `auto-retry` handler checks `mcp-retryable-p` too.
 
 Brief: [cl-stack/docs/capabilities/mcp.md](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/mcp.md). Tracks [cl-stack#185](https://github.com/egao1980/cl-stack/issues/185).
 

@@ -78,17 +78,44 @@
   (let ((r (find-restart 'skip condition)))
     (when r (invoke-restart r))))
 
+(defgeneric mcp-retryable-p (condition)
+  (:documentation
+   "0.7.0 (#19): true when CONDITION may succeed if the operation is sent again.
+Default NIL: an MCP-ERROR a server or handler returned (a refusal, bad
+arguments, the MRTR round limit) fails the same way on a retry. MCP-TIMEOUT
+is retryable. Add a method for a transport's own transient errors.")
+  (:method ((condition t)) nil))
+
 (defun auto-retry (condition)
-  (when (find-restart 'retry condition)
+  "Handler: invoke RETRY when CONDITION is MCP-RETRYABLE-P; otherwise decline.
+No bound of its own: WITH-AUTO-RETRY adds one."
+  (when (and (mcp-retryable-p condition) (find-restart 'retry condition))
     (invoke-retry condition)))
 
 (defun auto-decline-input (condition)
   (when (find-restart 'decline-input condition)
     (invoke-decline-input condition)))
 
-(defmacro with-auto-retry (&body body)
-  `(handler-bind ((mcp-error #'auto-retry))
-     (with-mcp-restarts ,@body)))
+(defun call-with-auto-retry (thunk &key (max 3) (test #'mcp-retryable-p))
+  "Call THUNK inside RETRY / USE-VALUE. An MCP-ERROR for which TEST is true is
+retried, at most MAX times in all; then, or when TEST is false, the handler
+declines and the error goes on to outer handlers."
+  (check-type max (integer 0))
+  (let ((retries 0))
+    (handler-bind ((mcp-error
+                     (lambda (c)
+                       (when (and (< retries max)
+                                  (funcall test c)
+                                  (find-restart 'retry c))
+                         (incf retries)
+                         (invoke-retry c)))))
+      (call-with-mcp-restarts thunk))))
+
+(defmacro with-auto-retry ((&rest options &key max test) &body body)
+  "0.7.0 (#19): (with-auto-retry (&key (max 3) (test #'mcp-retryable-p)) body…).
+See CALL-WITH-AUTO-RETRY."
+  (declare (ignore max test))
+  `(call-with-auto-retry (lambda () ,@body) ,@options))
 
 (defun %signal-input-required (&key input-requests request-state)
   (restart-case
