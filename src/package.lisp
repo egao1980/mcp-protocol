@@ -205,7 +205,9 @@
    #:*mcp-input-responses*
    #:*mcp-request-state*
    #:mcp-input-response
-   #:+max-input-rounds+)
+   #:+max-input-rounds+
+   #:call-with-auto-retry
+   #:mcp-retryable-p)
   (:documentation
    "MCP dual-era protocol: modern 2026-07-28 (stateless _meta + server/discover)
     and legacy 2025-11-25 (initialize handshake). JSON-RPC via rpc-protocol.

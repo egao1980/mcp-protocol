@@ -87,6 +87,10 @@
   (:default-initargs :code -32001)
   (:documentation "0.4.0: a client request got no answer within its :TIMEOUT."))
 
+(defmethod mcp-retryable-p ((condition mcp-timeout))
+  "0.7.0 (#19): no answer in time; a fresh request may get one."
+  t)
+
 (define-condition mcp-pagination-error (mcp-error) ()
   (:documentation "0.4.0: LIST-ALL-TOOLS saw a cursor twice or too many pages.
 Restart CONTINUE returns the tools collected so far."))

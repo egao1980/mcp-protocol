@@ -1,5 +1,5 @@
 (defsystem "mcp-protocol"
-  :version "0.6.0"
+  :version "0.7.0"
   :description "CLOS MCP client/server protocol (2026-07-28 + 2025-11-25 dual-era)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -33,7 +33,9 @@
                ;; 0.4.0 (#14)
                (:file "client-test")
                ;; 0.5.0 (H3e-2b)
-               (:file "host-test"))
+               (:file "host-test")
+               ;; 0.7.0 (#19)
+               (:file "retry-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))
