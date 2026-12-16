@@ -47,18 +47,16 @@
   (or (eq (mcp-client-era client) :modern)
       (string= method "server/discover")))
 
+(defun mcp-client-request-counter (client)
+  "How many client-chosen request ids CLIENT has drawn (the last N in \"mcp-N\")."
+  (stack-atomic:atomic-integer-value (%mcp-client-request-counter-cell client)))
+
 (defun %next-client-request-id (client)
   "0.4.0 (#14): the next client-chosen request id \"mcp-N\", N from 1.
-Atomic on SBCL (CAS on the slot); elsewhere a plain INCF (mcp-protocol has no
-threading dependency), so two concurrent timed calls on one client could draw
-the same N there."
-  #+sbcl
-  (loop for old = (slot-value client 'request-counter)
-        when (eql old (sb-ext:compare-and-swap (slot-value client 'request-counter)
-                                               old (1+ old)))
-          return (format nil "mcp-~d" (1+ old)))
-  #-sbcl
-  (format nil "mcp-~d" (incf (mcp-client-request-counter client))))
+0.7.1 (#26): drawn with atomic-protocol, so concurrent calls on one client get
+distinct ids on every Lisp."
+  (format nil "mcp-~d"
+          (stack-atomic:atomic-integer-incf (%mcp-client-request-counter-cell client))))
 
 (defun %timed-out-p (start timeout)
   "True when at least TIMEOUT seconds passed since internal real time START.
