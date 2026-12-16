@@ -16,9 +16,11 @@
 ;;;                                 (form mode only: a handler gets the params,
 ;;;                                 url mode is a host's own capability)
 ;;;      "roots": {}                when MCP-CLIENT-ROOTS is not NIL
-;;;    in that key order, nothing else (no "sampling.tools": a host that serves
-;;;    tool use in sampling passes its own capabilities). The capabilities a
-;;;    client sends are MCP-CLIENT-CLIENT-CAPABILITIES when set, else these:
+;;;    and nothing else (no "sampling.tools": a host that serves tool use in
+;;;    sampling passes its own capabilities). Key order is not promised: JSON
+;;;    objects are unordered and hash-table order varies by Lisp. The
+;;;    capabilities a client sends are MCP-CLIENT-CLIENT-CAPABILITIES when set,
+;;;    else these:
 ;;;      - 2025-11-25 initialize: "capabilities" (%LEGACY-INITIALIZE; 0.4 sent {})
 ;;;      - 2026-07-28: every request's _meta
 ;;;        "io.modelcontextprotocol/clientCapabilities" (%CLIENT-META; 0.4 sent {})
@@ -70,16 +72,16 @@
 (defun mcp-client-default-capabilities (client)
   "→ the capabilities CLIENT's handlers make (see the header): a fresh JSON
 object with \"sampling\" {} (a sampling handler), \"elicitation\" {\"form\" {}}
-(an elicitation handler) and \"roots\" {} (roots), in that order; {} when
-CLIENT has none of them, never NIL."
-  ;; JSON-OBJECT makes new tables (nested ones too) on every call; keys are
-  ;; inserted in rule order and never REMHASHed, so the order holds.
+(an elicitation handler) and \"roots\" {} (roots), and no other key; {} when
+CLIENT has none of them, never NIL. Key order is not promised: JSON objects
+are unordered and hash-table iteration order varies by Lisp."
+  ;; JSON-OBJECT makes new tables (nested ones too) on every call.
   (json-object
-    "sampling" (if (mcp-client-sampling-handler client) (json-object) :omit)
-    "elicitation" (if (mcp-client-elicitation-handler client)
-                      (json-object "form" (json-object))
-                      :omit)
-    "roots" (if (mcp-client-roots client) (json-object) :omit)))
+   "sampling" (if (mcp-client-sampling-handler client) (json-object) :omit)
+   "elicitation" (if (mcp-client-elicitation-handler client)
+                     (json-object "form" (json-object))
+                     :omit)
+   "roots" (if (mcp-client-roots client) (json-object) :omit)))
 
 (defun mcp-input-response (id)
   "→ (values value present-p) of ID in *MCP-INPUT-RESPONSES*: the client's
