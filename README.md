@@ -65,6 +65,10 @@ Rules: the header of `src/host.lisp`.
 
 Brief: [cl-stack/docs/capabilities/mcp.md](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/mcp.md). Tracks [cl-stack#185](https://github.com/egao1980/cl-stack/issues/185).
 
+### 0.7.2: capabilities key order (#28)
+
+- `mcp-client-default-capabilities` no longer promises a key order: JSON objects are unordered and hash-table order differs by Lisp (ECL). Same keys and values as before.
+
 ## License
 
 MIT
