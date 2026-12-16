@@ -1,12 +1,14 @@
 (defsystem "mcp-protocol"
-  :version "0.7.0"
+  :version "0.7.1"
   :description "CLOS MCP client/server protocol (2026-07-28 + 2025-11-25 dual-era)"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("rpc-protocol"
                "schema-protocol"
                (:version "schema-protocol-json" "0.1.1")
-               (:version "encoding-protocol" "0.3.0"))
+               (:version "encoding-protocol" "0.3.0")
+               ;; 0.7.1 (#26): atomic request ids on every Lisp
+               (:version "atomic-protocol" "0.1.2"))
   :properties (:cl-repo (:ci (:with ("dissect"))))
   :serial t
   :pathname "src"
@@ -35,7 +37,8 @@
                ;; 0.5.0 (H3e-2b)
                (:file "host-test")
                ;; 0.7.0 (#19)
-               (:file "retry-test"))
+               (:file "retry-test")
+               (:file "counter-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

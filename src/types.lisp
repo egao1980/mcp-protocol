@@ -172,8 +172,9 @@ notifications/tools/list_changed, so a host that caches the tool list can tell i
                       :accessor mcp-client-notification-hook
                       :documentation "(lambda (client method params)) for every notification the
 server sends, after the built-in handling (list_changed, message, progress).")
-   (request-counter :initform 0 :accessor mcp-client-request-counter
-                    :documentation "Counter for the client-chosen request ids \"mcp-N\" (CALL-TOOL :TIMEOUT).")))
+   (request-counter :initform (stack-atomic:make-atomic-integer)
+                    :reader %mcp-client-request-counter-cell
+                    :documentation "ATOMIC-INTEGER counter for the client-chosen request ids \"mcp-N\" (CALL-TOOL :TIMEOUT).")))
 
 (defclass mcp-tool ()
   ((name :initarg :name :accessor mcp-tool-name)
