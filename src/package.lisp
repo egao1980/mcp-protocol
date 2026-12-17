@@ -207,7 +207,16 @@
    #:mcp-input-response
    #:+max-input-rounds+
    #:call-with-auto-retry
-   #:mcp-retryable-p)
+   #:mcp-retryable-p
+   #:*mcp-max-uri-length*
+   #:*mcp-session*
+   #:with-mcp-session
+   #:end-mcp-session
+   #:mcp-session-protocol-version
+   #:mcp-server-max-subscriptions
+   #:mcp-server-max-sessions
+   #:mcp-subscription-id
+   #:mcp-subscription-resource-uris)
   (:documentation
    "MCP dual-era protocol: modern 2026-07-28 (stateless _meta + server/discover)
     and legacy 2025-11-25 (initialize handshake). JSON-RPC via rpc-protocol.

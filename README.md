@@ -34,7 +34,7 @@ Spec surface (GFs + CLOS). Backends may leave I/O unimplemented:
 | Tools / resources / prompts | `mcp-tool`, `mcp-resource`, `mcp-prompt`, `list-*`, `call-tool`, `read-resource`, `get-prompt` |
 | Resource templates | `mcp-resource-template` (`:handler (lambda (uri vars) ...)` serves `resources/read` for matching URIs), `register-resource-template`, `list-resource-templates`, `match-uri-template` (`{var}`, `{+var}`) |
 | Completions | `mcp-completion-ref`, `complete` |
-| Subscriptions | `mcp-subscription`, `listen-subscriptions`, `subscribe-resource` / `unsubscribe-resource` (`resources/subscribe`), `notify-*-list-changed`, `notify-resources-updated` (sent only for subscribed URIs) |
+| Subscriptions | `mcp-subscription`, `listen-subscriptions`, `subscribe-resource` / `unsubscribe-resource` (`resources/subscribe`), `*mcp-session*` / `with-mcp-session` / `end-mcp-session` (0.8.0), `notify-*-list-changed`, `notify-resources-updated` (sent only for subscribed URIs) |
 | Sampling / elicitation / roots | `mcp-sampling-request`, `mcp-elicit-request`, `mcp-root`, `create-message`, `elicit`, `list-roots` |
 | MRTR | `mcp-input-required`, `request-sampling` / `request-elicitation` / `request-roots`, `fulfill-input-requests` |
 | Logging / progress | `mcp-log-message`, `mcp-progress`, `mcp-log` (filtered by `set-log-level`), `send-progress` (uses the request's `_meta.progressToken`, bound as `*progress-token*`) |
@@ -68,6 +68,16 @@ Brief: [cl-stack/docs/capabilities/mcp.md](https://github.com/egao1980/cl-stack/
 ### 0.7.2: capabilities key order (#28)
 
 - `mcp-client-default-capabilities` no longer promises a key order: JSON objects are unordered and hash-table order differs by Lisp (ECL). Same keys and values as before.
+
+### 0.8.0: review fixes (#30, #31, #32)
+
+- **Sessions (#31).** Subscriptions, log level and protocol version belong to the session in `*mcp-session*` (EQUAL key; NIL = default). Transports bind it per connection / `Mcp-Session-Id` and call `(end-mcp-session server session)` when it ends; `(with-mcp-session (server key) body…)` does both.
+  - Caps: `:max-subscriptions` (256 per session; `subscriptions/listen` drops the oldest, `resources/subscribe` refuses with `reason` `subscriptionLimit`), `:max-sessions` (1024, `reason` `sessionLimit`).
+  - `resources/subscribe` refuses a URI that names no resource and matches no template. `subscriptions/listen` keeps only those it can serve.
+  - Listen ids are unique (`listen-N`). Registries and session state are guarded by one `concurrency-protocol` lock.
+  - Changed: `mcp-server-subscriptions` / `mcp-server-resource-subscriptions` are now functions `(server &optional session)` returning lists. `mcp-server-protocol-version` / `mcp-server-log-level` are server defaults; per session: `mcp-session-protocol-version`, `log-level-enabled-p`.
+- **URI templates (#30).** `match-uri-template` runs in about (parts × length) steps; URIs longer than `*mcp-max-uri-length*` (4096, NIL = none) match nothing. Same greedy matches as before.
+- **Tool arguments (#32).** Non-object `arguments` answer -32602 (`reason` `inputSchema`), with or without a schema. `additionalProperties: false` and any other constraint keyword are no longer skipped.
 
 ## License
 

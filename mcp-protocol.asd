@@ -1,5 +1,5 @@
 (defsystem "mcp-protocol"
-  :version "0.7.2"
+  :version "0.8.0"
   :description "CLOS MCP client/server protocol (2026-07-28 + 2025-11-25 dual-era)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -8,7 +8,9 @@
                (:version "schema-protocol-json" "0.1.1")
                (:version "encoding-protocol" "0.3.0")
                ;; 0.7.1 (#26): atomic request ids on every Lisp
-               (:version "atomic-protocol" "0.1.2"))
+               (:version "atomic-protocol" "0.1.2")
+               ;; 0.8.0 (#31): the server lock
+               (:version "concurrency-protocol" "0.1.0"))
   :properties (:cl-repo (:ci (:with ("dissect"))))
   :serial t
   :pathname "src"
@@ -27,7 +29,7 @@
   :depends-on ("mcp-protocol" "rpc-backend-inprocess"
                ;; 0.4.0 (#14): the client over a real transport (in-memory pipes)
                (:version "rpc-backend-stdio" "0.3.2") "rpc-protocol-json" "bordeaux-threads"
-               "rove")
+               "concurrency-protocol" "rove")
   :pathname "tests"
   :serial t
   :components ((:file "package")
@@ -38,7 +40,9 @@
                (:file "host-test")
                ;; 0.7.0 (#19)
                (:file "retry-test")
-               (:file "counter-test"))
+               (:file "counter-test")
+               ;; 0.8.0 (#30, #31, #32)
+               (:file "hardening-test"))
   :perform (test-op (o c)
-             (unless (symbol-call :rove :run c)
-               (error "tests failed for ~A" (component-name c)))))
+                    (unless (symbol-call :rove :run c)
+                      (error "tests failed for ~A" (component-name c)))))

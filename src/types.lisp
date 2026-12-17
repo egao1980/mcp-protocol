@@ -115,7 +115,8 @@
 (defclass mcp-server (mcp-peer)
   ((protocol-version :initarg :protocol-version
                      :accessor mcp-server-protocol-version
-                     :initform +mcp-protocol-version+)
+                     :initform +mcp-protocol-version+
+                     :documentation "Default for sessions that negotiated none.")
    (tools :initarg :tools :accessor mcp-server-tools
           :initform (make-hash-table :test 'equal))
    (resources :initarg :resources :accessor mcp-server-resources
@@ -127,16 +128,48 @@
             :initform (make-hash-table :test 'equal))
    (instructions :initarg :instructions :accessor mcp-server-instructions
                  :initform nil)
-   (log-level :initarg :log-level :accessor mcp-server-log-level :initform nil)
-   (subscriptions :initarg :subscriptions :accessor mcp-server-subscriptions
-                  :initform (make-hash-table :test 'equal))
-   (resource-subscriptions :accessor mcp-server-resource-subscriptions
-                           :initform (make-hash-table :test 'equal)
-                           :documentation "URIs subscribed with resources/subscribe.")
+   (log-level :initarg :log-level :accessor mcp-server-log-level :initform nil
+              :documentation "Default for sessions that set none.")
+   ;; 0.8.0 (#31): per-session state, bounded, behind one lock
+   (lock :reader %mcp-server-lock
+         :initform (concurrency-protocol:make-lock :name "mcp-server"))
+   (sessions :reader %mcp-server-sessions :initform (make-hash-table :test 'equal)
+             :documentation "Session key -> %MCP-SESSION-STATE.")
+   (subscription-counter :reader %mcp-server-subscription-counter
+                         :initform (stack-atomic:make-atomic-integer))
+   (max-subscriptions :initarg :max-subscriptions :accessor mcp-server-max-subscriptions
+                      :initform 256
+                      :documentation "Per session: at most this many subscriptions/listen
+entries (the oldest goes) and this many resources/subscribe URIs (more are refused).")
+   (max-sessions :initarg :max-sessions :accessor mcp-server-max-sessions
+                 :initform 1024
+                 :documentation "Sessions holding state at once; a new one past it is refused.")
    (notifier :initarg :notifier :accessor mcp-server-notifier :initform nil
              :documentation "Function (METHOD PARAMS) that sends a notification to the
 client outside any request. Set by a backend while it serves (stdio); NIL when the
 transport has no such path.")))
+
+(defstruct (%mcp-session-state (:conc-name %session-))
+  (subscriptions '() :type list)        ; mcp-subscription, newest first
+  (resource-uris (make-hash-table :test 'equal))
+  (log-level nil)
+  (protocol-version nil))
+
+(defmacro %with-server-lock ((server) &body body)
+  `(concurrency-protocol:with-lock ((%mcp-server-lock ,server)) ,@body))
+
+(defun %registry-get (server table key)
+  "Entry KEY of registry TABLE (an MCP-SERVER accessor), read under the server lock."
+  (%with-server-lock (server)
+                     (values (gethash key (funcall table server)))))
+
+(defun %registry-values (server table)
+  (%with-server-lock (server)
+                     (loop for v being the hash-values of (funcall table server) collect v)))
+
+(defun %registry-put (server table key value)
+  (%with-server-lock (server)
+                     (setf (gethash key (funcall table server)) value)))
 
 (defclass mcp-client (mcp-peer)
   ((transport :initarg :transport :accessor mcp-client-transport :initform nil)

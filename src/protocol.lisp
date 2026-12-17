@@ -284,17 +284,17 @@ EXTRA's (server-owned keys win). OWN itself is not written to."
 
 (defgeneric register-tool (server tool &key)
   (:method ((server mcp-server) (tool mcp-tool) &key)
-    (setf (gethash (mcp-tool-name tool) (mcp-server-tools server)) tool)
+    (%registry-put server #'mcp-server-tools (mcp-tool-name tool) tool)
     tool))
 
 (defgeneric register-resource (server resource &key)
   (:method ((server mcp-server) (resource mcp-resource) &key)
-    (setf (gethash (mcp-resource-uri resource) (mcp-server-resources server)) resource)
+    (%registry-put server #'mcp-server-resources (mcp-resource-uri resource) resource)
     resource))
 
 (defgeneric register-prompt (server prompt &key)
   (:method ((server mcp-server) (prompt mcp-prompt) &key)
-    (setf (gethash (mcp-prompt-name prompt) (mcp-server-prompts server)) prompt)
+    (%registry-put server #'mcp-server-prompts (mcp-prompt-name prompt) prompt)
     prompt))
 
 ;;; --- discover / initialize / ping / cancel --------------------------------
@@ -306,7 +306,7 @@ EXTRA's (server-owned keys win). OWN itself is not written to."
   (let ((ver (or protocol-version +mcp-protocol-version+)))
     (unless (member ver *supported-protocol-versions* :test #'string=)
       (%unsupported-version ver))
-    (setf (mcp-server-protocol-version server) ver)
+    (%set-session-protocol-version server ver)
     (%maybe-complete
      (%with-cache
       (json-object "supportedVersions" (coerce *supported-protocol-versions* 'vector)
@@ -342,7 +342,7 @@ EXTRA's (server-owned keys win). OWN itself is not written to."
                       (member protocol-version *supported-protocol-versions* :test #'string=))
                  protocol-version
                  +mcp-legacy-protocol-version+)))
-    (setf (mcp-server-protocol-version server) ver)
+    (%set-session-protocol-version server ver)
     (json-object "protocolVersion" ver
                  "capabilities" (%server-capabilities server)
                  "serverInfo" (or server-info (%server-info server))
@@ -465,11 +465,10 @@ EXTRA's (server-owned keys win). OWN itself is not written to."
 
 (defmethod list-tools ((server mcp-server) &key cursor)
   (declare (ignore cursor))
-  (loop for tool being the hash-values of (mcp-server-tools server)
-        collect tool))
+  (%registry-values server #'mcp-server-tools))
 
 (defmethod call-tool ((server mcp-server) name arguments &key)
-  (let ((tool (or (gethash name (mcp-server-tools server))
+  (let ((tool (or (%registry-get server #'mcp-server-tools name)
                   (restart-case
                       (error 'mcp-unknown-tool :name name
                              :message (format nil "unknown tool ~s" name)
@@ -500,8 +499,7 @@ EXTRA's (server-owned keys win). OWN itself is not written to."
 
 (defmethod list-resources ((server mcp-server) &key cursor)
   (declare (ignore cursor))
-  (loop for res being the hash-values of (mcp-server-resources server)
-        collect res))
+  (%registry-values server #'mcp-server-resources))
 
 (defun %resource-contents (uri text mime-type)
   (json-object "contents"
@@ -511,7 +509,7 @@ EXTRA's (server-owned keys win). OWN itself is not written to."
 
 (defun %read-templated-resource (server uri)
   "Read URI through the first registered template that matches it and has a handler."
-  (loop for tmpl being the hash-values of (mcp-server-resource-templates server)
+  (loop for tmpl in (%registry-values server #'mcp-server-resource-templates)
         for fn = (mcp-resource-template-handler tmpl)
         for vars = (and fn (match-uri-template (mcp-resource-template-uri tmpl) uri))
         when vars
@@ -519,7 +517,7 @@ EXTRA's (server-owned keys win). OWN itself is not written to."
                (return (%resource-contents uri text (or mime (mcp-resource-template-mime-type tmpl)))))))
 
 (defmethod read-resource ((server mcp-server) uri &key)
-  (let ((res (gethash uri (mcp-server-resources server))))
+  (let ((res (%registry-get server #'mcp-server-resources uri)))
     (cond (res
            (let ((fn (mcp-resource-handler res)))
              (%resource-contents uri (if fn (funcall fn res) "") (mcp-resource-mime-type res))))
@@ -529,11 +527,10 @@ EXTRA's (server-owned keys win). OWN itself is not written to."
 
 (defmethod list-prompts ((server mcp-server) &key cursor)
   (declare (ignore cursor))
-  (loop for p being the hash-values of (mcp-server-prompts server)
-        collect p))
+  (%registry-values server #'mcp-server-prompts))
 
 (defmethod get-prompt ((server mcp-server) name &key arguments)
-  (let ((prompt (gethash name (mcp-server-prompts server))))
+  (let ((prompt (%registry-get server #'mcp-server-prompts name)))
     (unless prompt
       (error 'mcp-error :message (format nil "unknown prompt ~s" name)
                         :code rpc-protocol:+invalid-params+))
