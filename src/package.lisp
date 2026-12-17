@@ -216,7 +216,23 @@
    #:mcp-server-max-subscriptions
    #:mcp-server-max-sessions
    #:mcp-subscription-id
-   #:mcp-subscription-resource-uris)
+   #:mcp-subscription-resource-uris
+   #:mcp-sampling-request-messages
+   #:mcp-sampling-request-model-preferences
+   #:mcp-sampling-request-system-prompt
+   #:mcp-sampling-request-max-tokens
+   #:mcp-sampling-request-include-context
+   #:mcp-sampling-request-temperature
+   #:mcp-sampling-request-stop-sequences
+   #:mcp-sampling-request-metadata
+   #:mcp-sampling-request-tools
+   #:mcp-sampling-request-tool-choice
+   #:mcp-sampling-message-role
+   #:mcp-sampling-message-content
+   #:mcp-model-preferences-hints
+   #:mcp-model-preferences-cost-priority
+   #:mcp-model-preferences-speed-priority
+   #:mcp-model-preferences-intelligence-priority)
   (:documentation
    "MCP dual-era protocol: modern 2026-07-28 (stateless _meta + server/discover)
     and legacy 2025-11-25 (initialize handshake). JSON-RPC via rpc-protocol.
