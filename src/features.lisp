@@ -60,16 +60,14 @@ otherwise signals MCP-INPUT-REQUIRED (restarts PROVIDE-INPUT, DECLINE-INPUT)."
 
 (defgeneric register-resource-template (server template &key)
   (:method ((server mcp-server) (template mcp-resource-template) &key)
-    (setf (gethash (mcp-resource-template-uri template)
-                   (mcp-server-resource-templates server))
-          template)
+    (%registry-put server #'mcp-server-resource-templates
+                   (mcp-resource-template-uri template) template)
     template))
 
 (defgeneric list-resource-templates (peer &key cursor)
   (:method ((server mcp-server) &key cursor)
     (declare (ignore cursor))
-    (loop for tmpl being the hash-values of (mcp-server-resource-templates server)
-          collect tmpl)))
+    (%registry-values server #'mcp-server-resource-templates)))
 
 (defgeneric complete (peer ref argument &key context)
   (:method ((server mcp-server) ref argument &key context)
@@ -80,12 +78,11 @@ otherwise signals MCP-INPUT-REQUIRED (restarts PROVIDE-INPUT, DECLINE-INPUT)."
            (arg-value (or (param argument "value") ""))
            (fn (cond
                  ((equal type "ref/prompt")
-                  (let ((p (gethash name (mcp-server-prompts server))))
+                  (let ((p (%registry-get server #'mcp-server-prompts name)))
                     (and p (mcp-prompt-complete p))))
                  ((equal type "ref/resource")
-                  (let ((tmpl (or (gethash name (mcp-server-resource-templates server))
-                                  (gethash (param ref "uri")
-                                           (mcp-server-resource-templates server)))))
+                  (let ((tmpl (or (%registry-get server #'mcp-server-resource-templates name)
+                                  (%registry-get server #'mcp-server-resource-templates (param ref "uri")))))
                     (and tmpl (mcp-resource-template-complete tmpl)))))))
       (json-object
        "completion"
@@ -96,15 +93,97 @@ otherwise signals MCP-INPUT-REQUIRED (restarts PROVIDE-INPUT, DECLINE-INPUT)."
                          'vector)
         "hasMore" :false)))))
 
+;;; Sessions (0.8.0, #31). Subscriptions, log level and protocol version belong to
+;;; the client session a request came in on. The transport names it by binding
+;;; *MCP-SESSION* and drops it with END-MCP-SESSION when the connection ends.
+
+(defvar *mcp-session* nil
+  "Key (compared with EQUAL) of the client session the current request belongs to.
+A transport binds it per connection (stdio) or per Mcp-Session-Id (HTTP) and calls
+END-MCP-SESSION when that ends. NIL is the default session.")
+
+(defun %session-limit-error (reason what limit)
+  (error 'mcp-error :message (format nil "~a limit (~d) reached" what limit)
+                    :code rpc-protocol:+invalid-params+
+                    :data (json-object "reason" reason)))
+
+(defun %session-state (server session &key create)
+  "SESSION's state on SERVER; with CREATE, made when missing. Call with the lock held."
+  (let ((table (%mcp-server-sessions server)))
+    (or (gethash session table)
+        (when create
+          (let ((max (mcp-server-max-sessions server)))
+            (when (and max (>= (hash-table-count table) max))
+              (%session-limit-error "sessionLimit" "session" max)))
+          (setf (gethash session table) (make-%mcp-session-state))))))
+
+(defun end-mcp-session (server &optional (session *mcp-session*))
+  "Drop everything SERVER keeps for SESSION: subscriptions, log level, protocol
+version. Transports call it when the connection or session ends."
+  (%with-server-lock (server)
+    (remhash session (%mcp-server-sessions server)))
+  t)
+
+(defmacro with-mcp-session ((server session) &body body)
+  "Run BODY with *MCP-SESSION* bound to SESSION, then END-MCP-SESSION on SERVER."
+  (let ((s (gensym "SERVER")) (k (gensym "SESSION")))
+    `(let* ((,s ,server) (,k ,session) (*mcp-session* ,k))
+       (unwind-protect (progn ,@body)
+         (end-mcp-session ,s ,k)))))
+
+(defun mcp-server-subscriptions (server &optional (session *mcp-session*))
+  "SESSION's subscriptions/listen entries (MCP-SUBSCRIPTION), newest first."
+  (%with-server-lock (server)
+    (let ((state (%session-state server session)))
+      (and state (copy-list (%session-subscriptions state))))))
+
+(defun mcp-server-resource-subscriptions (server &optional (session *mcp-session*))
+  "URIs SESSION subscribed with resources/subscribe."
+  (%with-server-lock (server)
+    (let ((state (%session-state server session)))
+      (and state (loop for uri being the hash-keys of (%session-resource-uris state)
+                       collect uri)))))
+
+(defun mcp-session-protocol-version (server &optional (session *mcp-session*))
+  "Protocol version SESSION negotiated, else SERVER's default."
+  (or (%with-server-lock (server)
+        (let ((state (%session-state server session)))
+          (and state (%session-protocol-version state))))
+      (mcp-server-protocol-version server)))
+
+(defun %set-session-protocol-version (server version)
+  (%with-server-lock (server)
+    (setf (%session-protocol-version (%session-state server *mcp-session* :create t))
+          version)))
+
+(defun %known-resource-uri-p (server uri)
+  "True when URI names a registered resource or matches a registered template."
+  (and (stringp uri)
+       (or (%registry-get server #'mcp-server-resources uri)
+           (some (lambda (tmpl) (match-uri-template (mcp-resource-template-uri tmpl) uri))
+                 (%registry-values server #'mcp-server-resource-templates)))
+       t))
+
 (defgeneric listen-subscriptions (peer filters &key)
   (:method ((server mcp-server) filters &key)
-    (let ((sub (make-mcp-subscription
-                (format nil "listen-~x" (random #x1000000))
-                :tools-list-changed (and (param filters "toolsListChanged") t)
-                :resources-list-changed (and (param filters "resourcesListChanged") t)
-                :prompts-list-changed (and (param filters "promptsListChanged") t)
-                :resource-uris (%as-list (param filters "resourceSubscriptions")))))
-      (setf (gethash (mcp-subscription-id sub) (mcp-server-subscriptions server)) sub)
+    (let* ((max (mcp-server-max-subscriptions server))
+           (uris (remove-if-not (lambda (uri) (%known-resource-uri-p server uri))
+                                (%as-list (param filters "resourceSubscriptions"))))
+           (uris (if (and max (> (length uris) max)) (subseq uris 0 max) uris))
+           (sub (make-mcp-subscription
+                 (format nil "listen-~d" (stack-atomic:atomic-integer-incf
+                                          (%mcp-server-subscription-counter server)))
+                 :tools-list-changed (and (param filters "toolsListChanged") t)
+                 :resources-list-changed (and (param filters "resourcesListChanged") t)
+                 :prompts-list-changed (and (param filters "promptsListChanged") t)
+                 :resource-uris uris)))
+      (%with-server-lock (server)
+        (let* ((state (%session-state server *mcp-session* :create t))
+               (subs (cons sub (%session-subscriptions state))))
+          ;; past the cap the oldest entry goes: a client that listens again
+          ;; after its stream dropped keeps working
+          (setf (%session-subscriptions state)
+                (if (and max (> (length subs) max)) (subseq subs 0 max) subs))))
       (json-object
        "notifications"
        (json-object
@@ -171,8 +250,12 @@ T when sent; NIL when the current transport has no path for it."
                       :code rpc-protocol:+invalid-params+)))
 
 (defun log-level-enabled-p (server level)
-  "True when LEVEL is at or above the level the client set (all levels by default)."
-  (let ((min (mcp-server-log-level server)))
+  "True when LEVEL is at or above the level the client of the current session set
+(else SERVER's default; all levels when neither is set)."
+  (let ((min (or (%with-server-lock (server)
+                   (let ((state (%session-state server *mcp-session*)))
+                     (and state (%session-log-level state))))
+                 (mcp-server-log-level server))))
     (or (null min)
         (>= (position level *mcp-log-levels* :test #'string=)
             (position min *mcp-log-levels* :test #'string=)))))
@@ -192,10 +275,12 @@ T when sent; NIL when the current transport has no path for it."
       t)))
 
 (defgeneric set-log-level (peer level &key)
-  (:documentation "Legacy logging/setLevel (pre-2026 per-request logLevel).")
+  (:documentation "Legacy logging/setLevel (pre-2026 per-request logLevel). Sets the
+level of the current session (*MCP-SESSION*).")
   (:method ((server mcp-server) level &key)
     (%check-log-level level)
-    (setf (mcp-server-log-level server) level)
+    (%with-server-lock (server)
+      (setf (%session-log-level (%session-state server *mcp-session* :create t)) level))
     (json-object)))
 
 (defgeneric send-progress (peer progress &key progress-token total message)
@@ -223,11 +308,21 @@ request being handled). Without a token nothing is sent.")
   (:method ((server mcp-server) &key)
     (mcp-notify server "notifications/resources/list_changed" (json-object))))
 
-(defun resource-subscribed-p (server uri)
-  "True when URI was subscribed with resources/subscribe or subscriptions/listen."
-  (or (gethash uri (mcp-server-resource-subscriptions server))
-      (loop for sub being the hash-values of (mcp-server-subscriptions server)
-              thereis (member uri (mcp-subscription-resource-uris sub) :test #'equal))))
+(defun resource-subscribed-p (server uri &optional (session nil session-p))
+  "True when URI was subscribed with resources/subscribe or subscriptions/listen,
+in SESSION when given, else in any session."
+  (flet ((in-state-p (state)
+           (or (gethash uri (%session-resource-uris state))
+               (some (lambda (sub)
+                       (member uri (mcp-subscription-resource-uris sub) :test #'equal))
+                     (%session-subscriptions state)))))
+    (%with-server-lock (server)
+      (and (if session-p
+               (let ((state (%session-state server session)))
+                 (and state (in-state-p state)))
+               (loop for state being the hash-values of (%mcp-server-sessions server)
+                       thereis (in-state-p state)))
+           t))))
 
 (defgeneric notify-resources-updated (peer uri &key)
   (:documentation "notifications/resources/updated, sent only when URI is subscribed.")
@@ -240,15 +335,29 @@ request being handled). Without a token nothing is sent.")
     (mcp-notify server "notifications/prompts/list_changed" (json-object))))
 
 (defgeneric subscribe-resource (peer uri &key)
-  (:documentation "resources/subscribe (2025-11-25 era).")
+  (:documentation "resources/subscribe (2025-11-25 era), for the current session.
+A URI that names no resource and matches no template is refused, and so is one past
+MCP-SERVER-MAX-SUBSCRIPTIONS.")
   (:method ((server mcp-server) uri &key)
-    (setf (gethash uri (mcp-server-resource-subscriptions server)) t)
+    (unless (%known-resource-uri-p server uri)
+      (error 'mcp-error :message (format nil "unknown resource ~s" uri)
+                        :code rpc-protocol:+invalid-params+))
+    (%with-server-lock (server)
+      (let ((uris (%session-resource-uris (%session-state server *mcp-session* :create t)))
+            (max (mcp-server-max-subscriptions server)))
+        (unless (gethash uri uris)
+          (when (and max (>= (hash-table-count uris) max))
+            (%session-limit-error "subscriptionLimit" "resource subscription" max))
+          (setf (gethash uri uris) t))))
     (json-object)))
 
 (defgeneric unsubscribe-resource (peer uri &key)
-  (:documentation "resources/unsubscribe (2025-11-25 era).")
+  (:documentation "resources/unsubscribe (2025-11-25 era), for the current session.")
   (:method ((server mcp-server) uri &key)
-    (remhash uri (mcp-server-resource-subscriptions server))
+    (%with-server-lock (server)
+      (let ((state (%session-state server *mcp-session*)))
+        (when state
+          (remhash uri (%session-resource-uris state)))))
     (json-object)))
 
 ;;; URI templates (RFC 6570 level 1 and 2 shapes: {var} and {+var})
@@ -291,31 +400,90 @@ request being handled). Without a token nothing is sent.")
                  :code rpc-protocol:+invalid-params+
                  :cause e)))))
 
+(defvar *mcp-max-uri-length* 4096
+  "URIs longer than this match no template (NIL: no limit). 0.8.0 (#30).")
+
+(defun %previous-occurrences (literal uri)
+  "Vector V of length (1+ (length URI)): (aref V p) is the greatest q <= p where
+LITERAL occurs in URI, or -1."
+  (let* ((n (length uri)) (m (length literal))
+         (v (make-array (1+ n) :element-type 'fixnum :initial-element -1))
+         (last -1))
+    (dotimes (p (1+ n) v)
+      (when (and (<= (+ p m) n) (string= literal uri :start2 p :end2 (+ p m)))
+        (setf last p))
+      (setf (aref v p) last))))
+
 (defun match-uri-template (template uri)
   "Alist of (name . value) when URI matches TEMPLATE, else NIL (a match with no
-variables returns T). {var} matches no literal /, {+var} matches anything.
+variables returns T). {var} matches no literal /, {+var} matches anything; each
+variable takes the longest value that lets the rest match. URIs longer than
+*MCP-MAX-URI-LENGTH* match nothing.
 Values are percent-decoded strictly (see %PERCENT-DECODE): a {var} value may
 contain / or .. after decoding %2F, so handlers must validate it before use as a
 path. Malformed or overlong escapes signal MCP-ERROR."
-  (labels ((walk (parts pos acc)
-             (cond ((null parts)
-                    (and (= pos (length uri))
-                         (or (loop for (name . raw) in (reverse acc)
-                                   collect (cons name (%percent-decode raw)))
-                             t)))
-                   ((stringp (first parts))
-                    (let* ((lit (first parts)) (end (+ pos (length lit))))
-                      (and (<= end (length uri)) (string= lit uri :start2 pos :end2 end)
-                           (walk (rest parts) end acc))))
-                   (t
-                    (destructuring-bind (name reserved) (rest (first parts))
-                      (loop for end from (length uri) downto (1+ pos)
-                            for value = (subseq uri pos end)
-                            when (or reserved (not (find #\/ value)))
-                              do (let ((m (walk (rest parts) end
-                                                (acons name value acc))))
-                                   (when m (return m)))))))))
-    (walk (%parse-uri-template template) 0 '())))
+  (when (and *mcp-max-uri-length* (> (length uri) *mcp-max-uri-length*))
+    (return-from match-uri-template nil))
+  ;; 0.8.0 (#30): indices only (no subseq per candidate), candidate ends taken from
+  ;; precomputed literal occurrences, and failed (part, position) states memoised,
+  ;; so a long URI costs about (parts x length) steps.
+  (let* ((parts (coerce (%parse-uri-template template) 'vector))
+         (k (length parts))
+         (n (length uri))
+         (occurrences (map 'vector (lambda (part)
+                                     (and (stringp part) (%previous-occurrences part uri)))
+                           parts))
+         (next-slash (let ((v (make-array (1+ n) :element-type 'fixnum)))
+                       (loop with next = n
+                             for p from n downto 0
+                             do (when (and (< p n) (char= (char uri p) #\/))
+                                  (setf next p))
+                                (setf (aref v p) next))
+                       v))
+         (failed (make-array (* (1+ k) (1+ n)) :element-type 'bit :initial-element 0)))
+    (labels ((walk (i pos acc)
+               (let ((key (+ (* i (1+ n)) pos)))
+                 (if (= 1 (sbit failed key))
+                     nil
+                     (or (step-part i pos acc)
+                         (progn (setf (sbit failed key) 1) nil)))))
+             (step-part (i pos acc)
+               (if (= i k)
+                   (and (= pos n) (or (reverse acc) t))
+                   (let ((part (aref parts i)))
+                     (if (stringp part)
+                         (let ((end (+ pos (length part))))
+                           (and (<= end n) (string= part uri :start2 pos :end2 end)
+                                (walk (1+ i) end acc)))
+                         (destructuring-bind (name reserved) (rest part)
+                           (let ((limit (if reserved n (aref next-slash pos)))
+                                 (next (and (< (1+ i) k) (aref parts (1+ i)))))
+                             (flet ((try (end)
+                                      (walk (1+ i) end (acons name (cons pos end) acc))))
+                               (cond
+                                 ((null next)
+                                  (and (= limit n) (> n pos) (try n)))
+                                 ((stringp next)
+                                  (let ((occ (aref occurrences (1+ i))))
+                                    (loop for end = (aref occ limit) then (aref occ (1- end))
+                                          while (> end pos)
+                                          do (let ((m (try end))) (when m (return m))))))
+                                 (t
+                                  (loop for end from limit downto (1+ pos)
+                                        do (let ((m (try end))) (when m (return m))))))))))))))
+      (let ((m (and
+                ;; quick refusals: a literal that never occurs, or a last literal
+                ;; that is not the URI's tail
+                (every (lambda (occ) (or (null occ) (>= (aref occ n) 0))) occurrences)
+                (let ((last (and (plusp k) (aref parts (1- k)))))
+                  (or (not (stringp last))
+                      (and (>= n (length last))
+                           (string= last uri :start2 (- n (length last))))))
+                (walk 0 0 '()))))
+        (if (listp m)
+            (loop for (name start . end) in m
+                  collect (cons name (%percent-decode (subseq uri start end))))
+            m)))))
 
 (defgeneric fulfill-input-requests (peer input-requests &key)
   (:method ((client mcp-client) input-requests &key)
@@ -341,19 +509,33 @@ path. Malformed or overlong escapes signal MCP-ERROR."
       out)))
 
 (defun %trivial-object-schema-p (schema)
-  "Bare {type:object} with no constraints — skip compile (always valid)."
+  "{type: object} with no keyword that constrains it (annotations only): no compile
+needed, any JSON object is valid. 0.8.0 (#32): keys are tested by presence, so
+additionalProperties: false (decoded as NIL) is a constraint."
   (and (hash-table-p schema)
        (equal (gethash "type" schema) "object")
-       (null (gethash "properties" schema))
-       (null (gethash "required" schema))
-       (null (gethash "additionalProperties" schema))))
+       (loop for key being the hash-keys of schema
+             always (member key '("type" "$schema" "$id" "$comment" "title" "description")
+                            :test #'equal))))
+
+(defun %require-json-object (value)
+  "VALUE when it is a JSON object or absent (NIL); else MCP-ERROR (inputSchema)."
+  (if (or (null value) (hash-table-p value))
+      value
+      (%input-schema-error (format nil "arguments must be a JSON object, not ~a"
+                                   (type-of value)))))
+
+(defun %input-schema-error (message)
+  (error 'mcp-error :message message
+                    :code rpc-protocol:+invalid-params+
+                    :data (json-object "reason" "inputSchema")))
 
 (defun validate-json-schema (schema value &optional compiled)
   "Validate VALUE against a JSON Schema via schema-protocol-json:compile-validator."
   (unless (and schema (hash-table-p schema))
     (return-from validate-json-schema value))
   (when (%trivial-object-schema-p schema)
-    (return-from validate-json-schema value))
+    (return-from validate-json-schema (%require-json-object value)))
   (handler-case
       (let ((validator (or compiled
                            (schema-protocol-json:compile-validator schema))))
@@ -449,6 +631,9 @@ one) is coerced. Runs before validation; returns the (possibly new) object.")
             fixed)))))
 
 (defun validate-tool-arguments (tool arguments)
+  "ARGUMENTS when they are a JSON object (or absent) valid against TOOL's input
+schema; else MCP-ERROR (invalid params, reason inputSchema)."
+  (%require-json-object arguments)
   (let ((schema (mcp-tool-input-schema tool)))
     (unless (or (mcp-tool-compiled-input-schema tool)
                 (%trivial-object-schema-p schema)
