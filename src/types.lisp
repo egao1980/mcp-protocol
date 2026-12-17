@@ -268,37 +268,56 @@ the text and a mime type as two values.")))
    (name :initarg :name :accessor mcp-root-name :initform nil)))
 
 (defclass mcp-sampling-message ()
-  ((role :initarg :role :accessor mcp-sampling-message-role :initform "user")
-   (content :initarg :content :accessor mcp-sampling-message-content)))
+  ((role :initarg :role :accessor mcp-sampling-message-role :initform "user"
+         :documentation "JSON \"role\": \"user\" or \"assistant\".")
+   (content :initarg :content :accessor mcp-sampling-message-content
+            :documentation "JSON \"content\": one content block or a list of them."))
+  (:documentation "One message of a sampling/createMessage request."))
 
 (defclass mcp-model-preferences ()
-  ((hints :initarg :hints :accessor mcp-model-preferences-hints :initform nil)
+  ((hints :initarg :hints :accessor mcp-model-preferences-hints :initform nil
+          :documentation "JSON \"hints\": model hints ({\"name\": ...}), in order of preference.")
    (cost-priority :initarg :cost-priority
-                  :accessor mcp-model-preferences-cost-priority :initform nil)
+                  :accessor mcp-model-preferences-cost-priority :initform nil
+                  :documentation "JSON \"costPriority\": 0..1, or NIL.")
    (speed-priority :initarg :speed-priority
-                   :accessor mcp-model-preferences-speed-priority :initform nil)
+                   :accessor mcp-model-preferences-speed-priority :initform nil
+                   :documentation "JSON \"speedPriority\": 0..1, or NIL.")
    (intelligence-priority :initarg :intelligence-priority
                           :accessor mcp-model-preferences-intelligence-priority
-                          :initform nil)))
+                          :initform nil
+                          :documentation "JSON \"intelligencePriority\": 0..1, or NIL."))
+  (:documentation "JSON \"modelPreferences\" of a sampling request."))
 
 (defclass mcp-sampling-request ()
-  ((messages :initarg :messages :accessor mcp-sampling-request-messages)
+  ((messages :initarg :messages :accessor mcp-sampling-request-messages
+             :documentation "JSON \"messages\": MCP-SAMPLING-MESSAGEs.")
    (model-preferences :initarg :model-preferences
-                      :accessor mcp-sampling-request-model-preferences :initform nil)
+                      :accessor mcp-sampling-request-model-preferences :initform nil
+                      :documentation "JSON \"modelPreferences\": an MCP-MODEL-PREFERENCES, or NIL.")
    (system-prompt :initarg :system-prompt
-                  :accessor mcp-sampling-request-system-prompt :initform nil)
+                  :accessor mcp-sampling-request-system-prompt :initform nil
+                  :documentation "JSON \"systemPrompt\".")
    (max-tokens :initarg :max-tokens :accessor mcp-sampling-request-max-tokens
-               :initform nil)
+               :initform nil
+               :documentation "JSON \"maxTokens\".")
    (include-context :initarg :include-context
-                    :accessor mcp-sampling-request-include-context :initform nil)
+                    :accessor mcp-sampling-request-include-context :initform nil
+                    :documentation "JSON \"includeContext\": \"none\", \"thisServer\" or \"allServers\".")
    (temperature :initarg :temperature :accessor mcp-sampling-request-temperature
-                :initform nil)
+                :initform nil
+                :documentation "JSON \"temperature\".")
    (stop-sequences :initarg :stop-sequences
-                   :accessor mcp-sampling-request-stop-sequences :initform nil)
-   (metadata :initarg :metadata :accessor mcp-sampling-request-metadata :initform nil)
-   (tools :initarg :tools :accessor mcp-sampling-request-tools :initform nil)
+                   :accessor mcp-sampling-request-stop-sequences :initform nil
+                   :documentation "JSON \"stopSequences\": a list of strings.")
+   (metadata :initarg :metadata :accessor mcp-sampling-request-metadata :initform nil
+             :documentation "JSON \"metadata\": provider-specific, passed through.")
+   (tools :initarg :tools :accessor mcp-sampling-request-tools :initform nil
+          :documentation "JSON \"tools\": tools the model may call (sampling with tools).")
    (tool-choice :initarg :tool-choice :accessor mcp-sampling-request-tool-choice
-                :initform nil)))
+                :initform nil
+                :documentation "JSON \"toolChoice\"."))
+  (:documentation "sampling/createMessage parameters (MAKE-MCP-SAMPLING-REQUEST)."))
 
 (defclass mcp-elicit-request ()
   ((mode :initarg :mode :accessor mcp-elicit-request-mode :initform "form")

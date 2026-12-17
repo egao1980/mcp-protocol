@@ -82,3 +82,7 @@ Brief: [cl-stack/docs/capabilities/mcp.md](https://github.com/egao1980/cl-stack/
 ## License
 
 MIT
+
+### 0.9.0: sampling readers exported (#34)
+
+- A host that gets a typed `mcp-sampling-request` reads it through exported readers: `mcp-sampling-request-messages`, `-model-preferences`, `-system-prompt`, `-max-tokens`, `-include-context`, `-temperature`, `-stop-sequences`, `-metadata`, `-tools`, `-tool-choice`; `mcp-sampling-message-role` / `-content`; `mcp-model-preferences-hints`, `-cost-priority`, `-speed-priority`, `-intelligence-priority`. Each slot's docstring names its JSON key. Additions only.
