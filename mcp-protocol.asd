@@ -29,7 +29,7 @@
   :depends-on ("mcp-protocol" "rpc-backend-inprocess"
                ;; 0.4.0 (#14): the client over a real transport (in-memory pipes)
                (:version "rpc-backend-stdio" "0.3.2") "rpc-protocol-json" "bordeaux-threads"
-               "concurrency-protocol" "rove")
+               "concurrency-protocol" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
