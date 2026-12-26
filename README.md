@@ -86,3 +86,14 @@ MIT
 ### 0.9.0: sampling readers exported (#34)
 
 - A host that gets a typed `mcp-sampling-request` reads it through exported readers: `mcp-sampling-request-messages`, `-model-preferences`, `-system-prompt`, `-max-tokens`, `-include-context`, `-temperature`, `-stop-sequences`, `-metadata`, `-tools`, `-tool-choice`; `mcp-sampling-message-role` / `-content`; `mcp-model-preferences-hints`, `-cost-priority`, `-speed-priority`, `-intelligence-priority`. Each slot's docstring names its JSON key. Additions only.
+
+### 0.10.0: session end (#36)
+
+- `(mcp-session-live-p server &optional session)`: true from `initialize` until `end-mcp-session`.
+- `(mcp-session-ended server session)`: a generic function `end-mcp-session` calls once per live session, after its state is gone. Specialize it on your server class to drop what you keep per session.
+- `(modern-protocol-version-p version)`: true for 2026-07-28 and later.
+
+```lisp
+(defmethod mcp-protocol:mcp-session-ended ((server my-server) session)
+  (remhash session (my-server-images server)))
+```

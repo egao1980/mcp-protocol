@@ -117,11 +117,27 @@ END-MCP-SESSION when that ends. NIL is the default session.")
               (%session-limit-error "sessionLimit" "session" max)))
           (setf (gethash session table) (make-%mcp-session-state))))))
 
+(defun mcp-session-live-p (server &optional (session *mcp-session*))
+  "True while SERVER keeps state for SESSION: from its initialize (or first
+subscription or log level) until END-MCP-SESSION. 0.10.0 (#36)."
+  (%with-server-lock (server)
+    (and (%session-state server session) t)))
+
+(defgeneric mcp-session-ended (server session)
+  (:documentation "Called by END-MCP-SESSION once SESSION's state is gone, once per live
+session, outside the server's lock. Specialize it on your server class to drop
+what you keep per session; the default does nothing. 0.10.0 (#36).")
+  (:method (server session)
+    (declare (ignore server session))
+    nil))
+
 (defun end-mcp-session (server &optional (session *mcp-session*))
   "Drop everything SERVER keeps for SESSION: subscriptions, log level, protocol
-version. Transports call it when the connection or session ends."
-  (%with-server-lock (server)
-    (remhash session (%mcp-server-sessions server)))
+version; then MCP-SESSION-ENDED when it was live. Transports call it when the
+connection or session ends."
+  (when (%with-server-lock (server)
+          (remhash session (%mcp-server-sessions server)))
+    (mcp-session-ended server session))
   t)
 
 (defmacro with-mcp-session ((server session) &body body)

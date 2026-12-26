@@ -217,6 +217,34 @@
     (ok (equal mcp-protocol:+mcp-protocol-version+
                (mcp-protocol:mcp-server-protocol-version server)))))
 
+;;; 0.10.0 (#36): a server can tell a live session and hears its end.
+
+(defclass %session-watcher (mcp-protocol:mcp-server)
+  ((ended :initform '() :accessor %ended)))
+
+(defmethod mcp-protocol:mcp-session-ended ((server %session-watcher) session)
+  ;; outside the server's lock: another thread could ask the same
+  (push (list session (mcp-protocol:mcp-session-live-p server session)) (%ended server)))
+
+(deftest session-end-is-seen-once
+  (let ((server (make-instance '%session-watcher :name "w" :version "1")))
+    (ng (mcp-protocol:mcp-session-live-p server :a) "not before initialize")
+    (let ((mcp-protocol:*mcp-session* :a))
+      (mcp-protocol:mcp-initialize server :protocol-version "2025-11-25")
+      (ok (mcp-protocol:mcp-session-live-p server) "the current session by default"))
+    (ng (mcp-protocol:mcp-session-live-p server :b))
+    (mcp-protocol:end-mcp-session server :a)
+    (ng (mcp-protocol:mcp-session-live-p server :a))
+    (mcp-protocol:end-mcp-session server :a)
+    (mcp-protocol:end-mcp-session server :b)
+    (ok (equal '((:a nil)) (%ended server))
+        "one call, after the state is gone; none for a session that was not live")))
+
+(deftest-parametrize modern-versions
+    ((version modern)
+     ("2026-07-28" t) ("2027-01-01" t) ("2025-11-25" nil) (nil nil))
+  (ok (eq modern (mcp-protocol:modern-protocol-version-p version))))
+
 (deftest concurrent-subscribers-leave-a-consistent-table
   (let* ((server (%template-server))
          (threads
