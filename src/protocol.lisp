@@ -21,7 +21,9 @@
       (error 'mcp-error :message "mcp-client has no RPC transport")))
 
 (defun modern-protocol-version-p (ver)
-  (and (stringp ver) (string>= ver +mcp-protocol-version+)))
+  "True when VER (a version string, or NIL) is 2026-07-28 or later: the stateless
+era, whose requests name their version in _meta and, over HTTP, in the headers."
+  (and (stringp ver) (string>= ver +mcp-protocol-version+) t))
 
 (defun %client-meta (client)
   (json-object "io.modelcontextprotocol/protocolVersion"

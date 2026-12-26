@@ -212,6 +212,9 @@
    #:*mcp-session*
    #:with-mcp-session
    #:end-mcp-session
+   #:mcp-session-live-p
+   #:mcp-session-ended
+   #:modern-protocol-version-p
    #:mcp-session-protocol-version
    #:mcp-server-max-subscriptions
    #:mcp-server-max-sessions
