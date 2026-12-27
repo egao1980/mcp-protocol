@@ -198,25 +198,19 @@ hook. Errors in a handler or the hook are dropped. → T."
   "The result object for the server request METHOD, or RPC-PROTOCOL:RPC-ERROR
 (-32601 for a method without a handler; an MCP-ERROR keeps its code, message
 and data)."
-  (handler-case
-      (cond
-        ((equal method "ping") (json-object))
-        ((equal method "sampling/createMessage")
-         (if (mcp-client-sampling-handler client)
-             (create-message client params)
-             (%client-method-not-found method)))
-        ((equal method "elicitation/create")
-         (if (mcp-client-elicitation-handler client)
-             (elicit client params)
-             (%client-method-not-found method)))
-        ((equal method "roots/list") (list-roots client))
-        (t (%client-method-not-found method)))
-    ;; Same mapping as SERVE-MCP. RPC-ERROR is not an MCP-ERROR, so -32601 passes.
-    (mcp-error (c)
-      (error 'rpc-protocol:rpc-error
-             :message (or (mcp-error-message c) "mcp error")
-             :code (or (mcp-error-code c) rpc-protocol:+internal-error+)
-             :data (mcp-error-data c)))))
+  (with-mcp-errors-as-rpc-errors ()
+    (cond
+      ((equal method "ping") (json-object))
+      ((equal method "sampling/createMessage")
+       (if (mcp-client-sampling-handler client)
+           (create-message client params)
+           (%client-method-not-found method)))
+      ((equal method "elicitation/create")
+       (if (mcp-client-elicitation-handler client)
+           (elicit client params)
+           (%client-method-not-found method)))
+      ((equal method "roots/list") (list-roots client))
+      (t (%client-method-not-found method)))))
 
 (defun mcp-client-transport-handlers (client)
   "→ (values ON-NOTIFICATION ON-REQUEST), two (lambda (method params)) closures

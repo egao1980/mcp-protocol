@@ -245,7 +245,8 @@
    #:mcp-request-cancelled
    #:mcp-request-cancelled-id
    #:mcp-request-cancelled-reason
-   #:mcp-client-log-level)
+   #:mcp-client-log-level
+   #:with-mcp-errors-as-rpc-errors)
   (:documentation
    "MCP dual-era protocol: modern 2026-07-28 (stateless _meta + server/discover)
     and legacy 2025-11-25 (initialize handshake). JSON-RPC via rpc-protocol.

@@ -113,13 +113,8 @@
        (if (string= method "server/discover")
            (error 'rpc-protocol:rpc-invalid-params
                   :message "Invalid request parameters")
-           (handler-case
-               (mcp-protocol:dispatch-mcp-method server method params)
-             (mcp-protocol:mcp-error (c)
-               (error 'rpc-protocol:rpc-error
-                      :message (mcp-protocol:mcp-error-message c)
-                      :code (mcp-protocol:mcp-error-code c)
-                      :data (mcp-protocol:mcp-error-data c))))))
+           (mcp-protocol:with-mcp-errors-as-rpc-errors ()
+             (mcp-protocol:dispatch-mcp-method server method params))))
      :transport transport)
     (let ((init (mcp-protocol:mcp-initialize client)))
       (ok (eq :legacy (mcp-protocol:mcp-client-era client)))
@@ -137,13 +132,8 @@
      (lambda (method params)
        (if (string= method "server/discover")
            (error 'rpc-protocol:rpc-method-not-found)
-           (handler-case
-               (mcp-protocol:dispatch-mcp-method server method params)
-             (mcp-protocol:mcp-error (c)
-               (error 'rpc-protocol:rpc-error
-                      :message (mcp-protocol:mcp-error-message c)
-                      :code (mcp-protocol:mcp-error-code c)
-                      :data (mcp-protocol:mcp-error-data c))))))
+           (mcp-protocol:with-mcp-errors-as-rpc-errors ()
+             (mcp-protocol:dispatch-mcp-method server method params))))
      :transport transport)
     (let ((init (mcp-protocol:mcp-initialize client)))
       (ok (eq :legacy (mcp-protocol:mcp-client-era client)))
@@ -226,6 +216,29 @@
                    (error (e) e))))
       (ok (typep error '(and mcp-protocol:mcp-error (not mcp-protocol:mcp-timeout))))
       (ok (equal '("tools/list") (flaky-methods transport))))))
+
+;;; #51: the one MCP-ERROR → RPC-ERROR mapping
+
+(defun %mapped (&rest initargs)
+  "→ (code message data) of the RPC-ERROR an MCP-ERROR with INITARGS becomes."
+  (handler-case
+      (mcp-protocol:with-mcp-errors-as-rpc-errors ()
+        (apply #'error 'mcp-protocol:mcp-error initargs))
+    (rpc-protocol:rpc-error (e)
+      (list (rpc-protocol:rpc-error-code e) (rpc-protocol:rpc-error-message e)
+            (rpc-protocol:rpc-error-data e)))))
+
+(deftest-parametrize mcp-error-as-rpc-error
+    ((initargs expected)
+     ('(:message "no" :code -32000 :data (1 2)) '(-32000 "no" (1 2)))
+     ('(:message nil :code nil) '(-32603 "mcp error" nil))
+     ('() '(-32603 "MCP error" nil)))
+  (ok (equal expected (apply #'%mapped initargs))))
+
+(deftest mcp-error-mapping-leaves-the-rest
+  (ok (equal '(1 2) (multiple-value-list
+                     (mcp-protocol:with-mcp-errors-as-rpc-errors () (values 1 2)))))
+  (ok (signals (mcp-protocol:with-mcp-errors-as-rpc-errors () (error "other")) 'simple-error)))
 
 (defun %modern-meta ()
   (mcp-protocol:json-object

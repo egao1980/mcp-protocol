@@ -846,16 +846,11 @@ meanwhile (0.12.0)."
 (defun serve-mcp (server &key (transport rpc-protocol:*rpc-transport*))
   (rpc-protocol:rpc-serve
    (lambda (method params)
-     (handler-case
-         (dispatch-mcp-method server method params)
-       (mcp-input-required (c)
-         (input-required-result (mcp-input-required-requests c)
-                                (mcp-input-required-state c)))
-       (mcp-error (c)
-         (error 'rpc-protocol:rpc-error
-                :message (or (mcp-error-message c) "mcp error")
-                :code (or (mcp-error-code c) rpc-protocol:+internal-error+)
-                :data (mcp-error-data c)))))
+     (with-mcp-errors-as-rpc-errors ()
+       (handler-case (dispatch-mcp-method server method params)
+         (mcp-input-required (c)
+           (input-required-result (mcp-input-required-requests c)
+                                  (mcp-input-required-state c))))))
    :transport transport))
 
 (defgeneric backend-mcp-connect (backend &key)

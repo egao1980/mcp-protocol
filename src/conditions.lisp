@@ -70,6 +70,17 @@
 (defmacro with-mcp-restarts (&body body)
   `(call-with-mcp-restarts (lambda () ,@body)))
 
+(defmacro with-mcp-errors-as-rpc-errors (() &body body)
+  "Run BODY; an MCP-ERROR in it is signalled as the RPC-PROTOCOL:RPC-ERROR a peer
+gets: its message, code (-32603 when it has none) and data. For a handler that
+calls DISPATCH-MCP-METHOD without SERVE-MCP (0.13.0, #51)."
+  `(handler-case (progn ,@body)
+     (mcp-error (c)
+       (error 'rpc-protocol:rpc-error
+              :message (or (mcp-error-message c) "mcp error")
+              :code (or (mcp-error-code c) rpc-protocol:+internal-error+)
+              :data (mcp-error-data c)))))
+
 (defun invoke-retry (&optional condition)
   (let ((r (find-restart 'retry condition)))
     (when r (invoke-restart r))))
