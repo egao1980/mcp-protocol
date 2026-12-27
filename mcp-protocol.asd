@@ -3,7 +3,7 @@
   :description "CLOS MCP client/server protocol (2026-07-28 + 2025-11-25 dual-era)"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ("rpc-protocol"
+  :depends-on ((:version "rpc-protocol" "0.4.0")     ; 0.13.0 (#44, #49): RPC-TIMEOUT, RPC-TRANSPORT-ERROR
                "schema-protocol"
                (:version "schema-protocol-json" "0.1.1")
                (:version "encoding-protocol" "0.3.0")

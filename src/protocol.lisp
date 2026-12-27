@@ -74,11 +74,11 @@ ROUND(TIMEOUT * units) from a later start always counts as timed out."
 (defun %rpc-call (client method params &key timeout)
   "Send request METHOD through rpc-protocol; an RPC-ERROR becomes an MCP-ERROR.
 0.4.0 (#14): with TIMEOUT (seconds), the id is a client-chosen \"mcp-N\"; when
-the call fails with an RPC-ERROR after at least TIMEOUT seconds, the request is
-cancelled (notifications/cancelled, reason \"timeout\"; a failed notify is
-ignored) and MCP-TIMEOUT is signalled instead. The id and clock are taken
-inside the RETRY restart, so a RETRY sends a fresh request. Without TIMEOUT the
-transport chooses the id, as in 0.3."
+the call fails with an RPC-TIMEOUT, or with any RPC-ERROR after at least TIMEOUT
+seconds, the request is cancelled (notifications/cancelled, reason \"timeout\"; a
+failed notify is ignored) and MCP-TIMEOUT is signalled instead. The id and clock
+are taken inside the RETRY restart, so a RETRY sends a fresh request. Without
+TIMEOUT the transport chooses the id, as in 0.3."
   (when timeout
     (check-type timeout (real (0))))
   (with-mcp-restarts
@@ -92,7 +92,9 @@ transport chooses the id, as in 0.3."
                                                :timeout timeout :id id)
         (rpc-protocol:rpc-error (c)
           (cond
-            ((and timeout (%timed-out-p start timeout))
+            ((and timeout (or (typep c 'rpc-protocol:rpc-timeout)
+                              ;; a transport that does not name its timeouts
+                              (%timed-out-p start timeout)))
              ;; The rule: a notify failure while cancelling is ignored (the
              ;; peer may be gone); the timeout is what the caller must see.
              (handler-case (mcp-cancel client :request-id id :reason "timeout")

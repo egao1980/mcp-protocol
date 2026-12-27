@@ -209,6 +209,24 @@
     (ok (signals (mcp-protocol:mcp-discover client) 'mcp-protocol:mcp-error))
     (ok (eq :modern (mcp-protocol:mcp-client-era client)))))
 
+;;; #44: a transport that says "timeout" is believed, whatever the clock says
+(deftest transport-timeout-is-mcp-timeout
+  (multiple-value-bind (client transport)
+      (%flaky-client :failures '((rpc-protocol:rpc-timeout :message "no reply")))
+    (let ((error (handler-case (mcp-protocol:list-tools client :timeout 60)
+                   (error (e) e))))
+      (ok (typep error 'mcp-protocol:mcp-timeout))
+      (ok (typep (mcp-protocol:mcp-error-cause error) 'rpc-protocol:rpc-timeout))
+      (ok (equal "notifications/cancelled" (first (flaky-methods transport)))))))
+
+(deftest early-failure-is-no-timeout
+  (multiple-value-bind (client transport)
+      (%flaky-client :failures '((rpc-protocol:rpc-transport-error :message "refused")))
+    (let ((error (handler-case (mcp-protocol:list-tools client :timeout 60)
+                   (error (e) e))))
+      (ok (typep error '(and mcp-protocol:mcp-error (not mcp-protocol:mcp-timeout))))
+      (ok (equal '("tools/list") (flaky-methods transport))))))
+
 (defun %modern-meta ()
   (mcp-protocol:json-object
    "io.modelcontextprotocol/protocolVersion" "2026-07-28"
