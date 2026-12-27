@@ -237,7 +237,14 @@
    #:mcp-model-preferences-hints
    #:mcp-model-preferences-cost-priority
    #:mcp-model-preferences-speed-priority
-   #:mcp-model-preferences-intelligence-priority)
+   #:mcp-model-preferences-intelligence-priority
+   #:*mcp-request-id*
+   #:*mcp-cancel-token*
+   #:mcp-request-cancelled-p
+   #:check-mcp-cancelled
+   #:mcp-request-cancelled
+   #:mcp-request-cancelled-id
+   #:mcp-request-cancelled-reason)
   (:documentation
    "MCP dual-era protocol: modern 2026-07-28 (stateless _meta + server/discover)
     and legacy 2025-11-25 (initialize handshake). JSON-RPC via rpc-protocol.

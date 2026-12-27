@@ -135,6 +135,13 @@
          :initform (concurrency-protocol:make-lock :name "mcp-server"))
    (sessions :reader %mcp-server-sessions :initform (make-hash-table :test 'equal)
              :documentation "Session key -> %MCP-SESSION-STATE.")
+   (running :reader %mcp-server-running :initform (make-hash-table :test 'equal)
+            :documentation "0.12.0: (session . request id) -> the cancel tokens of the
+requests running under it, newest first.")
+   (early-cancels :accessor %mcp-server-early-cancels :initform '()
+                  :documentation "0.12.0: ((session . request id) . reason), newest first:
+cancels of ids not running, at most +MAX-EARLY-CANCELS+. A concurrent transport may
+hand on the cancel before the request it names has started.")
    (subscription-counter :reader %mcp-server-subscription-counter
                          :initform (stack-atomic:make-atomic-integer))
    (max-subscriptions :initarg :max-subscriptions :accessor mcp-server-max-subscriptions

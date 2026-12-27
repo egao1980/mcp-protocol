@@ -35,6 +35,7 @@ Spec surface (GFs + CLOS). Backends may leave I/O unimplemented:
 | Resource templates | `mcp-resource-template` (`:handler (lambda (uri vars) ...)` serves `resources/read` for matching URIs), `register-resource-template`, `list-resource-templates`, `match-uri-template` (`{var}`, `{+var}`) |
 | Completions | `mcp-completion-ref`, `complete` |
 | Subscriptions | `mcp-subscription`, `listen-subscriptions`, `subscribe-resource` / `unsubscribe-resource` (`resources/subscribe`), `*mcp-session*` / `with-mcp-session` / `end-mcp-session` (0.8.0), `notify-*-list-changed`, `notify-resources-updated` (sent only for subscribed URIs) |
+| Cancelled requests | `*mcp-cancel-token*`, `mcp-request-cancelled-p`, `check-mcp-cancelled`, `mcp-request-cancelled` (`-id`, `-reason`), `*mcp-request-id*` (0.12.0) |
 | Sampling / elicitation / roots | `mcp-sampling-request`, `mcp-elicit-request`, `mcp-root`, `create-message`, `elicit`, `list-roots` |
 | MRTR | `mcp-input-required`, `request-sampling` / `request-elicitation` / `request-roots`, `fulfill-input-requests` |
 | Logging / progress | `mcp-log-message`, `mcp-progress`, `mcp-log` (filtered by `set-log-level`), `send-progress` (uses the request's `_meta.progressToken`, bound as `*progress-token*`) |
@@ -71,6 +72,20 @@ Brief: [cl-stack/docs/capabilities/mcp.md](https://github.com/egao1980/cl-stack/
 
 ### 0.8.0: review fixes (#30, #31, #32)
 
+- **Cancelled requests (#25, 0.12.0).** `notifications/cancelled` cancels the event-protocol token of the running request. Stopping is up to the tool:
+
+  ```lisp
+  (lambda (arguments)                       ; a tool handler
+    (dolist (step (steps arguments) "done")
+      (mcp-protocol:check-mcp-cancelled)    ; signals mcp-request-cancelled
+      (run-step step)))
+  ```
+
+  - `*mcp-cancel-token*` goes to whatever waits: `event-protocol:on-cancel`, `:token` arguments, `(io-socket:with-io-cancel (mcp-protocol:*mcp-cancel-token*) …)`. NIL outside a request. A thread the tool starts needs the token handed over.
+  - A signalled `mcp-request-cancelled` is an `event-canceled` and an `mcp-error` (code -32800): the answer is a JSON-RPC error, which the client ignores. Its reason is the client's text: untrusted.
+  - Only the session that sent the request can cancel it. A cancel for an id that is not running yet is kept for it (the last 32 per server, until the session ends). `initialize` cannot be cancelled.
+  - Transports bind `*mcp-request-id*` around `dispatch-mcp-method` or the `serve-mcp` handler. Without it (the in-process transport) there is no token.
+  - A server class with its own `mcp-cancel` method calls `call-next-method`.
 - **Sessions (#31).** Subscriptions, log level and protocol version belong to the session in `*mcp-session*` (EQUAL key; NIL = default). Transports bind it per connection / `Mcp-Session-Id` and call `(end-mcp-session server session)` when it ends; `(with-mcp-session (server key) body…)` does both.
   - Caps: `:max-subscriptions` (256 per session; `subscriptions/listen` drops the oldest, `resources/subscribe` refuses with `reason` `subscriptionLimit`), `:max-sessions` (1024, `reason` `sessionLimit`).
   - `resources/subscribe` refuses a URI that names no resource and matches no template. `subscriptions/listen` keeps only those it can serve.

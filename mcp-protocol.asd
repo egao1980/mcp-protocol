@@ -1,5 +1,5 @@
 (defsystem "mcp-protocol"
-  :version "0.11.0"
+  :version "0.12.0"
   :description "CLOS MCP client/server protocol (2026-07-28 + 2025-11-25 dual-era)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -10,7 +10,9 @@
                ;; 0.7.1 (#26): atomic request ids on every Lisp
                (:version "atomic-protocol" "0.1.2")
                ;; 0.8.0 (#31): the server lock
-               (:version "concurrency-protocol" "0.1.0"))
+               (:version "concurrency-protocol" "0.1.0")
+               ;; 0.12.0 (#25): the cancel token of a running request
+               (:version "event-protocol" "0.10.0"))
   :properties (:cl-repo (:ci (:with ("dissect"))))
   :serial t
   :pathname "src"
@@ -44,7 +46,8 @@
                ;; 0.8.0 (#30, #31, #32)
                (:file "hardening-test")
                ;; 0.9.0 (#34)
-               (:file "sampling-readers-test"))
+               (:file "sampling-readers-test")
+               (:file "cancel-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

@@ -25,6 +25,18 @@
                      (mcp-unknown-tool-name c)
                      (mcp-error-message c)))))
 
+;;; 0.12.0 (#25). Code -32800 is RequestCancelled of the Language Server Protocol;
+;;; MCP names none, as a client ignores the answer to a request it cancelled.
+(define-condition mcp-request-cancelled (mcp-error event-protocol:event-canceled)
+  ((id :initarg :id :reader mcp-request-cancelled-id :initform nil)
+   (reason :initarg :reason :reader mcp-request-cancelled-reason :initform nil
+           :documentation "The client's text, or NIL. Untrusted."))
+  (:default-initargs :code -32800 :message "request cancelled")
+  (:report (lambda (c s)
+             (format s "MCP request ~S cancelled~@[: ~A~]"
+                     (mcp-request-cancelled-id c) (mcp-request-cancelled-reason c))))
+  (:documentation "The reason of *MCP-CANCEL-TOKEN* once the client cancelled the request."))
+
 (define-condition mcp-input-required (condition)
   ((input-requests :initarg :input-requests :reader mcp-input-required-requests
                    :initform nil)

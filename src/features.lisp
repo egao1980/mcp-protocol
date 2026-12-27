@@ -136,7 +136,10 @@ what you keep per session; the default does nothing. 0.10.0 (#36).")
 version; then MCP-SESSION-ENDED when it was live. Transports call it when the
 connection or session ends."
   (when (%with-server-lock (server)
-          (remhash session (%mcp-server-sessions server)))
+          (progn
+            (setf (%mcp-server-early-cancels server)
+                  (remove session (%mcp-server-early-cancels server) :key #'caar :test #'equal))
+            (remhash session (%mcp-server-sessions server))))
     (mcp-session-ended server session))
   t)
 
@@ -146,6 +149,72 @@ connection or session ends."
     `(let* ((,s ,server) (,k ,session) (*mcp-session* ,k))
        (unwind-protect (progn ,@body)
          (end-mcp-session ,s ,k)))))
+
+;;; Cancelled requests (0.12.0, #25). A request that came with an id runs with an
+;;; event-protocol cancel token; notifications/cancelled of the same session
+;;; cancels it. Cooperative: the tool looks at the token, or hands it on.
+
+(defvar *mcp-request-id* nil
+  "Id of the JSON-RPC request being answered. A transport binds it around its
+handler; NIL (a notification, or a transport that does not say): not cancelable.")
+
+(defvar *mcp-cancel-token* nil
+  "The event-protocol CANCEL-TOKEN of the request this thread answers, or NIL.
+Pass it to what waits for you: ON-CANCEL, :TOKEN arguments, io-socket's
+WITH-IO-CANCEL. A thread the tool starts does not see the binding: give it the token.")
+
+(defun mcp-request-cancelled-p ()
+  "True once the client cancelled the request this thread answers."
+  (and *mcp-cancel-token*
+       (event-protocol:cancel-token-canceled-p *mcp-cancel-token*)))
+
+(defun check-mcp-cancelled ()
+  "Signal MCP-REQUEST-CANCELLED once the client cancelled the request this thread
+answers, else → NIL."
+  (event-protocol:check-cancel *mcp-cancel-token*)
+  nil)
+
+(defconstant +max-early-cancels+ 32)
+
+(defun %call-cancelable (server method thunk)
+  "THUNK with a cancel token under *MCP-REQUEST-ID*. The specification lets no
+one cancel initialize."
+  (if (or (null *mcp-request-id*) (string= method "initialize"))
+      (let ((*mcp-cancel-token* nil)) (funcall thunk))
+      (let* ((key (cons *mcp-session* *mcp-request-id*))
+             (table (%mcp-server-running server))
+             (token (event-protocol:make-cancel-token))
+             (*mcp-cancel-token* token)
+             (early (%with-server-lock (server)
+                      (push token (gethash key table))
+                      (let ((early (assoc key (%mcp-server-early-cancels server) :test #'equal)))
+                        (when early
+                          (setf (%mcp-server-early-cancels server)
+                                (remove early (%mcp-server-early-cancels server))))
+                        early))))
+        (when early (event-protocol:request-cancel token (cdr early)))
+        (unwind-protect (funcall thunk)
+          (%with-server-lock (server)
+            (let ((others (remove token (gethash key table))))
+              (if others
+                  (setf (gethash key table) others)
+                  (remhash key table))))))))
+
+(defun %cancel-running (server request-id reason)
+  "Cancel what the current session has running under REQUEST-ID; nothing: keep it
+for a request that is about to start."
+  (let* ((key (cons *mcp-session* request-id))
+         (condition (make-condition 'mcp-request-cancelled
+                                    :id request-id :reason (and (stringp reason) reason)))
+         (tokens (%with-server-lock (server)
+                   (or (copy-list (gethash key (%mcp-server-running server)))
+                       (let ((early (acons key condition (%mcp-server-early-cancels server))))
+                         (setf (%mcp-server-early-cancels server)
+                               (subseq early 0 (min (length early) +max-early-cancels+)))
+                         nil)))))
+    ;; outside the lock: ON-CANCEL functions run here
+    (dolist (token tokens)
+      (event-protocol:request-cancel token condition))))
 
 (defun mcp-server-subscriptions (server &optional (session *mcp-session*))
   "SESSION's subscriptions/listen entries (MCP-SUBSCRIPTION), newest first."
