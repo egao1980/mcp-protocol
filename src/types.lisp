@@ -160,7 +160,10 @@ transport has no such path.")))
   (subscriptions '() :type list)        ; mcp-subscription, newest first
   (resource-uris (make-hash-table :test 'equal))
   (log-level nil)
-  (protocol-version nil))
+  (protocol-version nil)
+  ;; what initialize said of the client, JSON objects or NIL (0.13.0, #39)
+  (client-info nil)
+  (client-capabilities nil))
 
 (defmacro %with-server-lock ((server) &body body)
   `(concurrency-protocol:with-lock ((%mcp-server-lock ,server)) ,@body))

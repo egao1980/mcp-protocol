@@ -247,7 +247,16 @@
    #:mcp-request-cancelled-reason
    #:mcp-client-log-level
    #:with-mcp-errors-as-rpc-errors
-   #:mcp-client-trace-context)
+   #:mcp-client-trace-context
+   #:mcp-session-client-info
+   #:mcp-session-client-capabilities
+   #:mcp-client-can-p
+   #:*mcp-requester*
+   #:mcp-elicit-request-mode
+   #:mcp-elicit-request-message
+   #:mcp-elicit-request-schema
+   #:mcp-elicit-request-url
+   #:mcp-elicit-request-id)
   (:documentation
    "MCP dual-era protocol: modern 2026-07-28 (stateless _meta + server/discover)
     and legacy 2025-11-25 (initialize handshake). JSON-RPC via rpc-protocol.

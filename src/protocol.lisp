@@ -110,11 +110,7 @@ Without TIMEOUT the transport chooses the id, as in 0.3."
                                        :data (rpc-protocol:rpc-error-data c)
                                        :cause c))
                                (t
-                                (error 'mcp-error
-                                       :message (rpc-protocol:rpc-error-message c)
-                                       :code (rpc-protocol:rpc-error-code c)
-                                       :data (rpc-protocol:rpc-error-data c)
-                                       :cause c)))))))))
+                                (%signal-as-mcp-error c)))))))))
 
 (defun %rpc-notify (client method params)
   (with-mcp-restarts
@@ -123,11 +119,7 @@ Without TIMEOUT the transport chooses the id, as in 0.3."
                            (rpc-protocol:rpc-notify method (%ensure-params params)
                                                     :transport (%client-transport client))
                          (rpc-protocol:rpc-error (c)
-                           (error 'mcp-error
-                                  :message (rpc-protocol:rpc-error-message c)
-                                  :code (rpc-protocol:rpc-error-code c)
-                                  :data (rpc-protocol:rpc-error-data c)
-                                  :cause c))))))
+                           (%signal-as-mcp-error c))))))
 
 (defun make-text-content (text)
   (json-object "type" "text" "text" (if (stringp text) text (princ-to-string text))))
@@ -377,7 +369,7 @@ that did not answer said nothing about its era (0.13.0, #49)."
   (let ((ver (or protocol-version +mcp-protocol-version+)))
     (unless (member ver *supported-protocol-versions* :test #'string=)
       (%unsupported-version ver))
-    (%set-session-protocol-version server ver)
+    (%start-session server ver)
     (%maybe-complete
      (%with-cache
       (json-object "supportedVersions" (coerce *supported-protocol-versions* 'vector)
@@ -410,12 +402,11 @@ that did not answer said nothing about its era (0.13.0, #49)."
 
 (defmethod mcp-initialize ((server mcp-server) &key protocol-version capabilities
                                                  client-info server-info)
-  (declare (ignore capabilities client-info))
   (let ((ver (if (and protocol-version
                       (member protocol-version *supported-protocol-versions* :test #'string=))
                  protocol-version
                  +mcp-legacy-protocol-version+)))
-    (%set-session-protocol-version server ver)
+    (%start-session server ver :client-info client-info :client-capabilities capabilities)
     (json-object "protocolVersion" ver
                  "capabilities" (%server-capabilities server)
                  "serverInfo" (or server-info (%server-info server))
@@ -736,10 +727,8 @@ logging/setLevel tells the server."
     (%check-version params)
     (%check-modern-meta method params)
     (let* ((modern-p (%request-modern-p method params))
-           (*request-log-level*
-             (if modern-p
-                 (param (param params "_meta") "io.modelcontextprotocol/logLevel")
-                 :session))
+           (*request-meta* (and modern-p (param params "_meta")))
+           (*request-server* server)
            (meta (%server-result-meta server)))
       (flet ((fail (msg &optional (code rpc-protocol:+invalid-params+))
                (error 'rpc-protocol:rpc-error :message msg :code code))

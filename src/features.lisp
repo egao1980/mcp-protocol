@@ -7,6 +7,21 @@
          :message (format nil "~a is not implemented" what)
          :code rpc-protocol:+method-not-found+))
 
+;;; The request in this thread (0.13.0). One of 2026-07-28 or later says everything
+;;; about its client itself; an older one relies on its session.
+
+(defvar *request-server* nil
+  "The server that handles the request, or NIL.")
+
+(defvar *request-meta* nil
+  "_meta of the request when it is of 2026-07-28 or later, else NIL.")
+
+(defvar *mcp-requester* nil
+  "Function (METHOD PARAMS) that sends the client a request and returns its result,
+or NIL. A backend binds it around the handler calls of a connection where a server
+can do that while it answers. Used for sessions before 2026-07-28, which have no
+input requests (0.13.0).")
+
 (defun missing-client-capability (capabilities)
   (error 'mcp-error
          :message "Missing required client capability"
@@ -28,35 +43,54 @@
                "inputRequests" (or input-requests :omit)
                "requestState" (or request-state :omit)))
 
-(defun %input-or-signal (id method params request-state)
+(defun %input-or-signal (id capability method params request-state)
   "0.5.0 (src/host.lisp rule 2): the client's answer to input request ID when
 the tools/call being handled carries one (MCP-INPUT-RESPONSE), signalling
-nothing; otherwise signal MCP-INPUT-REQUIRED for METHOD with PARAMS as 0.4,
-with the PROVIDE-INPUT / DECLINE-INPUT restarts."
+nothing. A client before 2026-07-28 that can be asked for CAPABILITY is sent METHOD
+as a request, and its result returned (0.13.0, #39). Otherwise signal
+MCP-INPUT-REQUIRED for METHOD with PARAMS as 0.4, with the PROVIDE-INPUT /
+DECLINE-INPUT restarts."
   (multiple-value-bind (value present-p) (mcp-input-response id)
-    (if present-p
-        value
-        (%signal-input-required
-         :input-requests (json-object id (json-object "method" method "params" params))
-         :request-state request-state))))
+    (cond
+      (present-p value)
+      ((and (null *request-meta*) (mcp-client-can-p capability))
+       (%with-method-span (method params :client nil)
+         (handler-case (funcall *mcp-requester* method params)
+           (rpc-protocol:rpc-error (c) (%signal-as-mcp-error c)))))
+      (t
+       (%signal-input-required
+        :input-requests (json-object id (json-object "method" method "params" params))
+        :request-state request-state)))))
 
 (defun request-sampling (params &key (id "sample") request-state)
-  "Ask the client for sampling/createMessage with PARAMS as input request ID.
-→ the client's result when the tools/call being handled answers ID (0.5.0);
-otherwise signals MCP-INPUT-REQUIRED (restarts PROVIDE-INPUT, DECLINE-INPUT)."
-  (%input-or-signal id "sampling/createMessage" (or params (json-object)) request-state))
+  "Ask the client for sampling/createMessage with PARAMS; as REQUEST-ELICITATION."
+  (%input-or-signal id "sampling" "sampling/createMessage" (or params (json-object))
+                    request-state))
+
+(defun %elicit-params (params)
+  "PARAMS (an MCP-ELICIT-REQUEST, or a JSON object taken as it is) as JSON."
+  (if (typep params 'mcp-elicit-request)
+      (json-object "mode" (mcp-elicit-request-mode params)
+                   "message" (mcp-elicit-request-message params)
+                   "requestedSchema" (or (mcp-elicit-request-schema params) :omit)
+                   "url" (or (mcp-elicit-request-url params) :omit)
+                   "elicitationId" (or (mcp-elicit-request-id params) :omit))
+      (or params (json-object))))
 
 (defun request-elicitation (params &key (id "elicit") request-state)
-  "Ask the client for elicitation/create with PARAMS as input request ID.
-→ the client's result when the tools/call being handled answers ID (0.5.0);
-otherwise signals MCP-INPUT-REQUIRED (restarts PROVIDE-INPUT, DECLINE-INPUT)."
-  (%input-or-signal id "elicitation/create" (or params (json-object)) request-state))
+  "Ask the client for elicitation/create with PARAMS, a JSON object or an
+MCP-ELICIT-REQUEST, as input request ID. → the client's result (its \"action\" is
+accept, decline or cancel) when the tools/call being handled answers ID (0.5.0).
+In a session before 2026-07-28 the client gets a request and this waits for the
+result; an error it answers is an MCP-ERROR (0.13.0). Otherwise signals
+MCP-INPUT-REQUIRED (restarts PROVIDE-INPUT, DECLINE-INPUT). MCP-CLIENT-CAN-P says
+beforehand whether the client can be asked."
+  (%input-or-signal id "elicitation" "elicitation/create" (%elicit-params params)
+                    request-state))
 
 (defun request-roots (&key (id "roots") request-state)
-  "Ask the client for roots/list as input request ID.
-→ the client's result when the tools/call being handled answers ID (0.5.0);
-otherwise signals MCP-INPUT-REQUIRED (restarts PROVIDE-INPUT, DECLINE-INPUT)."
-  (%input-or-signal id "roots/list" (json-object) request-state))
+  "Ask the client for roots/list; as REQUEST-ELICITATION."
+  (%input-or-signal id "roots" "roots/list" (json-object) request-state))
 
 (defgeneric register-resource-template (server template &key)
   (:method ((server mcp-server) (template mcp-resource-template) &key)
@@ -236,10 +270,44 @@ for a request that is about to start."
           (and state (%session-protocol-version state))))
       (mcp-server-protocol-version server)))
 
-(defun %set-session-protocol-version (server version)
+(defun %start-session (server version &key client-info client-capabilities)
+  "Keep what the client of the current session negotiated and said of itself."
   (%with-server-lock (server)
-    (setf (%session-protocol-version (%session-state server *mcp-session* :create t))
-          version)))
+    (let ((state (%session-state server *mcp-session* :create t)))
+      (setf (%session-client-info state) client-info
+            (%session-client-capabilities state) client-capabilities
+            (%session-protocol-version state) version))))
+
+(defun %client-said (server session key reader)
+  "KEY of the request's _meta when SERVER handles one of SESSION that has it, else
+READER of SESSION's state."
+  (if (and *request-meta* (eq server *request-server*) (equal session *mcp-session*))
+      (%json-value (param *request-meta* key))
+      (%with-server-lock (server)
+        (let ((state (%session-state server session)))
+          (and state (%json-value (funcall reader state)))))))
+
+(defun mcp-session-client-info (server &optional (session *mcp-session*))
+  "What the client of SESSION says it is: the clientInfo object (name, version, …),
+or NIL. From the request being handled in this thread when it is of 2026-07-28 or
+later, else from initialize (0.13.0). Nobody checked it: for display and logs."
+  (%client-said server session "io.modelcontextprotocol/clientInfo" #'%session-client-info))
+
+(defun mcp-session-client-capabilities (server &optional (session *mcp-session*))
+  "The capabilities object of SESSION's client, or NIL; from where
+MCP-SESSION-CLIENT-INFO has its answer (0.13.0)."
+  (%client-said server session "io.modelcontextprotocol/clientCapabilities"
+                #'%session-client-capabilities))
+
+(defun mcp-client-can-p (capability)
+  "In a handler: true when the client can be asked for CAPABILITY (\"elicitation\",
+\"sampling\", \"roots\") now, so REQUEST-ELICITATION and the others will reach it. It
+declared the capability, and before 2026-07-28 the transport can also send it a
+request (*MCP-REQUESTER*). NIL outside a request (0.13.0)."
+  (and *request-server*
+       (or *request-meta* *mcp-requester*)
+       (%json-value (param (mcp-session-client-capabilities *request-server*) capability))
+       t))
 
 (defun %known-resource-uri-p (server uri)
   "True when URI names a registered resource or matches a registered template."
@@ -321,10 +389,6 @@ over MCP-SERVER-NOTIFIER.")
 (defvar *progress-token* nil
   "progressToken from _meta of the request being handled, or NIL.")
 
-(defvar *request-log-level* :session
-  "What the request being handled says of log messages. A 2026-07-28 request: its
-_meta logLevel, or NIL (it wants none). :SESSION: the session decides.")
-
 (defun mcp-notify (server method params)
   "Send notification METHOD with PARAMS to the client of SERVER.
 T when sent; NIL when the current transport has no path for it."
@@ -355,9 +419,9 @@ is at or above the _meta logLevel, never without one. Else: at or above the leve
 of the current session, or SERVER's default (all levels when neither is set); a
 session of 2026-07-28 gets nothing outside a request."
   (flet ((rank (level) (position level *mcp-log-levels* :test #'string=)))
-    (let ((min (if (eq *request-log-level* :session)
-                   (%session-minimum-log-level server)
-                   (or *request-log-level* :none))))
+    (let ((min (if *request-meta*
+                   (or (param *request-meta* "io.modelcontextprotocol/logLevel") :none)
+                   (%session-minimum-log-level server))))
       (cond ((null min) t)
             ((eq min :none) nil)
             (t (>= (rank level) (rank min)))))))

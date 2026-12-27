@@ -81,6 +81,14 @@ calls DISPATCH-MCP-METHOD without SERVE-MCP (0.13.0, #51)."
               :code (or (mcp-error-code c) rpc-protocol:+internal-error+)
               :data (mcp-error-data c)))))
 
+(defun %signal-as-mcp-error (c)
+  "Signal the RPC-ERROR C, the peer's answer or the transport's, as an MCP-ERROR."
+  (error 'mcp-error
+         :message (rpc-protocol:rpc-error-message c)
+         :code (rpc-protocol:rpc-error-code c)
+         :data (rpc-protocol:rpc-error-data c)
+         :cause c))
+
 (defun invoke-retry (&optional condition)
   (let ((r (find-restart 'retry condition)))
     (when r (invoke-restart r))))
