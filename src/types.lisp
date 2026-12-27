@@ -160,7 +160,10 @@ transport has no such path.")))
   (subscriptions '() :type list)        ; mcp-subscription, newest first
   (resource-uris (make-hash-table :test 'equal))
   (log-level nil)
-  (protocol-version nil))
+  (protocol-version nil)
+  ;; what initialize said of the client, JSON objects or NIL (0.13.0, #39)
+  (client-info nil)
+  (client-capabilities nil))
 
 (defmacro %with-server-lock ((server) &body body)
   `(concurrency-protocol:with-lock ((%mcp-server-lock ,server)) ,@body))
@@ -199,6 +202,14 @@ transport has no such path.")))
    (elicitation-handler :initarg :elicitation-handler
                         :accessor mcp-client-elicitation-handler :initform nil)
    (log-handler :initarg :log-handler :accessor mcp-client-log-handler :initform nil)
+   (log-level :initarg :log-level :accessor mcp-client-log-level :initform nil
+              :documentation "Lowest level of log message a 2026-07-28 request asks
+for (_meta logLevel). NIL: every level with a LOG-HANDLER, else none.")
+   (trace-context :initarg :trace-context :accessor mcp-client-trace-context
+                  :initform nil
+                  :documentation "What each request's _meta tells this server of the
+caller's trace. NIL: nothing. T: traceparent and tracestate. A list: those, and the
+baggage it names (items as TELEMETRY-PROTOCOL:INJECT-TRACE-CONTEXT :BAGGAGE).")
    (progress-handler :initarg :progress-handler
                      :accessor mcp-client-progress-handler :initform nil)
    ;; 0.4.0 (#14, given slots; behaviour in src/client.lisp)

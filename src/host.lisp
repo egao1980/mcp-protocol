@@ -55,10 +55,8 @@
 ;;; Unchanged: a handler's MCP-ERROR (a user's refusal, a bad request) inside
 ;;; FULFILL-INPUT-REQUESTS ends CALL-TOOL with that error (the host maps it to
 ;;; a tool error); a client without a handler answers -32601.
-;;; Non-goals (later): server-initiated JSON-RPC requests for 2025-11-25
-;;; servers built on this library (MCP-SERVER-REQUEST: needs a transport that
-;;; routes responses while it serves; rpc-backend-stdio's server loop ignores
-;;; them), url-mode elicitation helpers, sampling with tools.
+;;; Non-goals (later): url-mode elicitation helpers, sampling with tools. A server
+;;; asks a 2025-11-25 client through *MCP-REQUESTER* (0.13.0, src/features.lisp).
 
 (defvar *mcp-input-responses* nil
   "0.5.0: inputResponses of the tools/call being handled (id → result), or NIL.")

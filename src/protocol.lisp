@@ -32,7 +32,11 @@ era, whose requests name their version in _meta and, over HTTP, in the headers."
                (json-object "name" (mcp-peer-name client)
                             "version" (mcp-peer-version client))
                "io.modelcontextprotocol/clientCapabilities"
-               (%client-capabilities client)))
+               (%client-capabilities client)
+               "io.modelcontextprotocol/logLevel"
+               (or (mcp-client-log-level client)
+                   (and (mcp-client-log-handler client) (first *mcp-log-levels*))
+                   :omit)))
 
 (defun %ensure-params (params)
   (cond
@@ -68,13 +72,14 @@ ROUND(TIMEOUT * units) from a later start always counts as timed out."
       (floor (* timeout internal-time-units-per-second))))
 
 (defun %rpc-call (client method params &key timeout)
-  "Send request METHOD through rpc-protocol; an RPC-ERROR becomes an MCP-ERROR.
+  "Send request METHOD through rpc-protocol, in a :CLIENT span; an RPC-ERROR becomes
+an MCP-ERROR.
 0.4.0 (#14): with TIMEOUT (seconds), the id is a client-chosen \"mcp-N\"; when
-the call fails with an RPC-ERROR after at least TIMEOUT seconds, the request is
-cancelled (notifications/cancelled, reason \"timeout\"; a failed notify is
-ignored) and MCP-TIMEOUT is signalled instead. The id and clock are taken
-inside the RETRY restart, so a RETRY sends a fresh request. Without TIMEOUT the
-transport chooses the id, as in 0.3."
+the call fails with an RPC-TIMEOUT, or with any RPC-ERROR after at least TIMEOUT
+seconds, the request is cancelled (notifications/cancelled, reason \"timeout\"; a
+failed notify is only logged) and MCP-TIMEOUT is signalled instead. The id and
+clock are taken inside the RETRY restart, so a RETRY sends a fresh request.
+Without TIMEOUT the transport chooses the id, as in 0.3."
   (when timeout
     (check-type timeout (real (0))))
   (with-mcp-restarts
@@ -83,39 +88,38 @@ transport chooses the id, as in 0.3."
                       (%ensure-params params)))
           (id (and timeout (%next-client-request-id client)))
           (start (get-internal-real-time)))
-      (handler-case
-          (rpc-protocol:rpc-call method params :transport (%client-transport client)
-                                               :timeout timeout :id id)
-        (rpc-protocol:rpc-error (c)
-          (cond
-            ((and timeout (%timed-out-p start timeout))
-             ;; The rule: a notify failure while cancelling is ignored (the
-             ;; peer may be gone); the timeout is what the caller must see.
-             (handler-case (mcp-cancel client :request-id id :reason "timeout")
-               (error () nil))
-             (error 'mcp-timeout
-                    :method method :seconds timeout :request-id id
-                    :message (format nil "~a timed out after ~a s" method timeout)
-                    :data (rpc-protocol:rpc-error-data c)
-                    :cause c))
-            (t
-             (error 'mcp-error
-                    :message (rpc-protocol:rpc-error-message c)
-                    :code (rpc-protocol:rpc-error-code c)
-                    :data (rpc-protocol:rpc-error-data c)
-                    :cause c))))))))
+      (%with-method-span (method params :client id)
+                         (handler-case
+                             (rpc-protocol:rpc-call method (%add-trace-context client params)
+                                                    :transport (%client-transport client)
+                                                    :timeout timeout :id id)
+                           (rpc-protocol:rpc-error (c)
+                             (cond
+                               ((and timeout (or (typep c 'rpc-protocol:rpc-timeout)
+                                                 ;; a transport that does not name its timeouts
+                                                 (%timed-out-p start timeout)))
+                                ;; The rule: a notify failure while cancelling is not signalled
+                                ;; (the peer may be gone); the timeout is what the caller must see.
+                                (handler-case (mcp-cancel client :request-id id :reason "timeout")
+                                  (error (e)
+                                    (log-protocol:warn "cancel of a timed-out request not sent"
+                                                       :method method :id id :condition (%condition-type e))))
+                                (error 'mcp-timeout
+                                       :method method :seconds timeout :request-id id
+                                       :message (format nil "~a timed out after ~a s" method timeout)
+                                       :data (rpc-protocol:rpc-error-data c)
+                                       :cause c))
+                               (t
+                                (%signal-as-mcp-error c)))))))))
 
 (defun %rpc-notify (client method params)
   (with-mcp-restarts
-    (handler-case
-        (rpc-protocol:rpc-notify method (%ensure-params params)
-                                 :transport (%client-transport client))
-      (rpc-protocol:rpc-error (c)
-        (error 'mcp-error
-               :message (rpc-protocol:rpc-error-message c)
-               :code (rpc-protocol:rpc-error-code c)
-               :data (rpc-protocol:rpc-error-data c)
-               :cause c)))))
+    (%with-method-span (method params :client nil)
+                       (handler-case
+                           (rpc-protocol:rpc-notify method (%ensure-params params)
+                                                    :transport (%client-transport client))
+                         (rpc-protocol:rpc-error (c)
+                           (%signal-as-mcp-error c))))))
 
 (defun make-text-content (text)
   (json-object "type" "text" "text" (if (stringp text) text (princ-to-string text))))
@@ -345,6 +349,19 @@ EXTRA's (server-owned keys win). OWN itself is not written to."
 
 ;;; --- discover / initialize / ping / cancel --------------------------------
 
+(defun %call-with-era (client era thunk)
+  "THUNK with CLIENT in ERA. A non-local exit puts era and version back: a server
+that did not answer said nothing about its era (0.13.0, #49)."
+  (let ((old-era (mcp-client-era client))
+        (old-version (mcp-client-protocol-version client))
+        (done nil))
+    (setf (mcp-client-era client) era)
+    (unwind-protect (multiple-value-prog1 (funcall thunk)
+                      (setf done t))
+      (unless done
+        (setf (mcp-client-era client) old-era
+              (mcp-client-protocol-version client) old-version)))))
+
 (defgeneric mcp-discover (peer &key protocol-version capabilities client-info))
 
 (defmethod mcp-discover ((server mcp-server) &key protocol-version capabilities client-info)
@@ -352,7 +369,7 @@ EXTRA's (server-owned keys win). OWN itself is not written to."
   (let ((ver (or protocol-version +mcp-protocol-version+)))
     (unless (member ver *supported-protocol-versions* :test #'string=)
       (%unsupported-version ver))
-    (%set-session-protocol-version server ver)
+    (%start-session server ver)
     (%maybe-complete
      (%with-cache
       (json-object "supportedVersions" (coerce *supported-protocol-versions* 'vector)
@@ -362,16 +379,18 @@ EXTRA's (server-owned keys win). OWN itself is not written to."
      (%server-result-meta server))))
 
 (defmethod mcp-discover ((client mcp-client) &key protocol-version capabilities client-info)
-  (when protocol-version
-    (setf (mcp-client-protocol-version client) protocol-version))
   (when client-info
     (setf (mcp-peer-name client) (or (param client-info "name") (mcp-peer-name client))
           (mcp-peer-version client) (or (param client-info "version")
                                         (mcp-peer-version client))))
   (when capabilities
     (setf (mcp-client-client-capabilities client) capabilities))
-  (setf (mcp-client-era client) :modern)
-  (let ((result (%rpc-call client "server/discover" (json-object))))
+  (let ((result (%call-with-era
+                 client :modern
+                 (lambda ()
+                   (when protocol-version
+                     (setf (mcp-client-protocol-version client) protocol-version))
+                   (%rpc-call client "server/discover" (json-object))))))
     (setf (mcp-client-server-info client)
           (or (param (param result "_meta") "io.modelcontextprotocol/serverInfo")
               (param result "serverInfo"))
@@ -383,12 +402,11 @@ EXTRA's (server-owned keys win). OWN itself is not written to."
 
 (defmethod mcp-initialize ((server mcp-server) &key protocol-version capabilities
                                                  client-info server-info)
-  (declare (ignore capabilities client-info))
   (let ((ver (if (and protocol-version
                       (member protocol-version *supported-protocol-versions* :test #'string=))
                  protocol-version
                  +mcp-legacy-protocol-version+)))
-    (%set-session-protocol-version server ver)
+    (%start-session server ver :client-info client-info :client-capabilities capabilities)
     (json-object "protocolVersion" ver
                  "capabilities" (%server-capabilities server)
                  "serverInfo" (or server-info (%server-info server))
@@ -422,36 +440,38 @@ EXTRA's (server-owned keys win). OWN itself is not written to."
 
 (defmethod mcp-initialize ((client mcp-client) &key protocol-version capabilities
                                                  client-info server-info)
+  "Connect CLIENT. With era :UNKNOWN: server/discover, and initialize when the
+server answers that with an error. A connection that fails is signalled and leaves
+the era as it was, so a later call tries both again."
   (declare (ignore server-info))
-  (ecase (mcp-client-era client)
-    (:legacy
-     (%legacy-initialize client :protocol-version (or protocol-version
-                                                      +mcp-legacy-protocol-version+)
-                         :capabilities capabilities :client-info client-info))
-    (:modern
-     (mcp-discover client :protocol-version (or protocol-version +mcp-protocol-version+)
-                   :capabilities capabilities :client-info client-info))
-    (:unknown
-     (handler-case
-         (mcp-discover client :protocol-version (or protocol-version +mcp-protocol-version+)
-                       :capabilities capabilities :client-info client-info)
-       (mcp-error (c)
-         (when (eql (mcp-error-code c) +mcp-error-unsupported-protocol-version+)
-           (let ((retry (find +mcp-protocol-version+ (%supported-from-error c)
-                              :test #'string=)))
-             (when (and retry (not (equal retry (or protocol-version
-                                                    +mcp-protocol-version+))))
-               (return-from mcp-initialize
-                 (mcp-discover client :protocol-version retry
-                               :capabilities capabilities
-                               :client-info client-info)))))
-         ;; Any other discover failure (FastMCP 3 uses -32602, not -32601) → initialize.
-         (setf (mcp-client-era client) :legacy
-               (mcp-client-protocol-version client) +mcp-legacy-protocol-version+)
-         (%legacy-initialize client
-                             :protocol-version +mcp-legacy-protocol-version+
-                             :capabilities capabilities
-                             :client-info client-info))))))
+  (flet ((discover (version)
+           (mcp-discover client :protocol-version version
+                                :capabilities capabilities :client-info client-info))
+         (legacy (version)
+           (%legacy-initialize client :protocol-version version
+                                      :capabilities capabilities :client-info client-info)))
+    (ecase (mcp-client-era client)
+      (:legacy (legacy (or protocol-version +mcp-legacy-protocol-version+)))
+      (:modern (discover (or protocol-version +mcp-protocol-version+)))
+      (:unknown
+       (let* ((version (or protocol-version +mcp-protocol-version+))
+              (refusal (block answer
+                         ;; HANDLER-BIND: a failed connection keeps its RETRY
+                         (handler-bind
+                             ((mcp-error
+                                (lambda (c)
+                                  (unless (typep (mcp-error-cause c)
+                                                 'rpc-protocol:rpc-transport-error)
+                                    (return-from answer c)))))
+                           (return-from mcp-initialize (discover version))))))
+         (log-protocol:info "server/discover refused" :code (mcp-error-code refusal))
+         (if (and (eql (mcp-error-code refusal) +mcp-error-unsupported-protocol-version+)
+                  (not (equal version +mcp-protocol-version+))
+                  (member +mcp-protocol-version+ (%supported-from-error refusal)
+                          :test #'string=))
+             (discover +mcp-protocol-version+)
+             ;; Any other refusal (FastMCP 3 uses -32602, not -32601) → initialize.
+             (legacy +mcp-legacy-protocol-version+)))))))
 
 (defgeneric mcp-ping (peer &key)
   (:method ((server mcp-server) &key)
@@ -518,11 +538,15 @@ not running is ignored.")
   (%registry-values server #'mcp-server-tools))
 
 (defmethod call-tool ((server mcp-server) name arguments &key)
+  "Run tool NAME. An error of its handler becomes an isError result; an MCP-ERROR
+passes, with the restarts around it. So does MCP-INPUT-REQUIRED: PROVIDE-INPUT
+and DECLINE-INPUT continue the handler. When nobody answers it, a direct call
+signals MCP-ERROR; DISPATCH-MCP-METHOD answers input_required."
   (let ((tool (or (%registry-get server #'mcp-server-tools name)
                   (restart-case
                       (error 'mcp-unknown-tool :name name
-                             :message (format nil "unknown tool ~s" name)
-                             :code rpc-protocol:+invalid-params+)
+                                               :message (format nil "unknown tool ~s" name)
+                                               :code rpc-protocol:+invalid-params+)
                     (use-value (value)
                       :report "Use a supplied tool"
                       value)
@@ -539,13 +563,17 @@ not running is ignored.")
       (unless fn
         (error 'mcp-error :message (format nil "tool ~s has no handler" name)
                           :code rpc-protocol:+invalid-params+))
-      (handler-case
-          (%coerce-tool-result (funcall fn arguments))
-        (mcp-input-required (c) (signal c))
-        (mcp-error (e) (error e))
-        (error (e)
-          (tool-result (list (make-text-content (format nil "~a" e)))
-                       :is-error t))))))
+      ;; HANDLER-BIND: an MCP-ERROR must keep its restarts, so the stack is
+      ;; unwound only for an error that becomes the result
+      (handler-bind ((error (lambda (e)
+                              (unless (typep e 'mcp-error)
+                                progn
+                                  (log-protocol:warn "tool failed" :tool name :id *mcp-request-id*
+                                                                   :condition (%condition-type e))
+                                  (return-from call-tool
+                                    (tool-result (list (make-text-content (format nil "~a" e)))
+                                                 :is-error t))))))
+        (%coerce-tool-result (funcall fn arguments))))))
 
 (defmethod list-resources ((server mcp-server) &key cursor)
   (declare (ignore cursor))
@@ -659,7 +687,13 @@ up to the round limit; then MCP-ERROR."
              (json-object "notifications" (or filters (json-object)))))
 
 (defmethod set-log-level ((client mcp-client) level &key)
-  (%rpc-call client "logging/setLevel" (json-object "level" level)))
+  "A 2026-07-28 client names LEVEL in every request from now on; before that,
+logging/setLevel tells the server."
+  (%check-log-level level)
+  (setf (mcp-client-log-level client) level)
+  (if (eq (mcp-client-era client) :modern)
+      (json-object)
+      (%rpc-call client "logging/setLevel" (json-object "level" level))))
 
 (defmethod notify-tools-list-changed ((client mcp-client) &key)
   (%rpc-notify client "notifications/tools/list_changed" (json-object)))
@@ -692,8 +726,10 @@ up to the round limit; then MCP-ERROR."
   (let ((params (%ensure-params params)))
     (%check-version params)
     (%check-modern-meta method params)
-    (let ((modern-p (%request-modern-p method params))
-          (meta (%server-result-meta server)))
+    (let* ((modern-p (%request-modern-p method params))
+           (*request-meta* (and modern-p (param params "_meta")))
+           (*request-server* server)
+           (meta (%server-result-meta server)))
       (flet ((fail (msg &optional (code rpc-protocol:+invalid-params+))
                (error 'rpc-protocol:rpc-error :message msg :code code))
              (done (obj)
@@ -801,23 +837,22 @@ up to the round limit; then MCP-ERROR."
 (defun dispatch-mcp-method (server method params)
   "HANDLER for rpc-serve. METHOD is a string. Returns a JSON-able result. With
 *MCP-REQUEST-ID* bound to the request's id, *MCP-CANCEL-TOKEN* is its cancel token
-meanwhile (0.12.0)."
-  (%call-cancelable server method
-                    (lambda () (%dispatch-mcp-method server method params))))
+meanwhile (0.12.0). Runs in a :SERVER span, a child of the trace context in _meta
+or else of the current span (0.13.0)."
+  (%with-method-span (method params :server *mcp-request-id* :parent (%remote-parent params))
+    (%mark-tool-error
+     method
+     (%call-cancelable server method
+                       (lambda () (%dispatch-mcp-method server method params))))))
 
 (defun serve-mcp (server &key (transport rpc-protocol:*rpc-transport*))
   (rpc-protocol:rpc-serve
    (lambda (method params)
-     (handler-case
-         (dispatch-mcp-method server method params)
-       (mcp-input-required (c)
-         (input-required-result (mcp-input-required-requests c)
-                                (mcp-input-required-state c)))
-       (mcp-error (c)
-         (error 'rpc-protocol:rpc-error
-                :message (or (mcp-error-message c) "mcp error")
-                :code (or (mcp-error-code c) rpc-protocol:+internal-error+)
-                :data (mcp-error-data c)))))
+     (with-mcp-errors-as-rpc-errors ()
+       (handler-case (dispatch-mcp-method server method params)
+         (mcp-input-required (c)
+           (input-required-result (mcp-input-required-requests c)
+                                  (mcp-input-required-state c))))))
    :transport transport))
 
 (defgeneric backend-mcp-connect (backend &key)

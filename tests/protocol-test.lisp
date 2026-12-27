@@ -113,13 +113,8 @@
        (if (string= method "server/discover")
            (error 'rpc-protocol:rpc-invalid-params
                   :message "Invalid request parameters")
-           (handler-case
-               (mcp-protocol:dispatch-mcp-method server method params)
-             (mcp-protocol:mcp-error (c)
-               (error 'rpc-protocol:rpc-error
-                      :message (mcp-protocol:mcp-error-message c)
-                      :code (mcp-protocol:mcp-error-code c)
-                      :data (mcp-protocol:mcp-error-data c))))))
+           (mcp-protocol:with-mcp-errors-as-rpc-errors ()
+             (mcp-protocol:dispatch-mcp-method server method params))))
      :transport transport)
     (let ((init (mcp-protocol:mcp-initialize client)))
       (ok (eq :legacy (mcp-protocol:mcp-client-era client)))
@@ -137,17 +132,113 @@
      (lambda (method params)
        (if (string= method "server/discover")
            (error 'rpc-protocol:rpc-method-not-found)
-           (handler-case
-               (mcp-protocol:dispatch-mcp-method server method params)
-             (mcp-protocol:mcp-error (c)
-               (error 'rpc-protocol:rpc-error
-                      :message (mcp-protocol:mcp-error-message c)
-                      :code (mcp-protocol:mcp-error-code c)
-                      :data (mcp-protocol:mcp-error-data c))))))
+           (mcp-protocol:with-mcp-errors-as-rpc-errors ()
+             (mcp-protocol:dispatch-mcp-method server method params))))
      :transport transport)
     (let ((init (mcp-protocol:mcp-initialize client)))
       (ok (eq :legacy (mcp-protocol:mcp-client-era client)))
       (ok (equal "2025-11-25" (gethash "protocolVersion" init))))))
+
+;;; #49: a failed connection says nothing about the server's era
+
+(defclass flaky-transport (rpc-protocol:rpc-transport)
+  ((failures :initarg :failures :initform '() :accessor flaky-failures
+             :documentation "Condition designators, signalled one per call before any answer.")
+   (server :initarg :server :reader flaky-server)
+   (legacy :initarg :legacy :initform nil :reader flaky-legacy)
+   (methods :initform '() :accessor flaky-methods)))
+
+(defmethod rpc-protocol:backend-rpc-notify ((transport flaky-transport) method params)
+  (declare (ignore params))
+  (push method (flaky-methods transport))
+  t)
+
+(defmethod rpc-protocol:backend-rpc-call ((transport flaky-transport) method params
+                                          &key &allow-other-keys)
+  (push method (flaky-methods transport))
+  (let ((failure (pop (flaky-failures transport))))
+    (when failure (apply #'error failure)))
+  (when (string= method (if (flaky-legacy transport) "server/discover" "initialize"))
+    (error 'rpc-protocol:rpc-error :code -32601 :message "no such method"))
+  (mcp-protocol:dispatch-mcp-method (flaky-server transport) method params))
+
+(defun %flaky-client (&rest args)
+  "→ (values CLIENT TRANSPORT); ARGS go to the FLAKY-TRANSPORT."
+  (let ((transport (apply #'make-instance 'flaky-transport :server (%echo-server) args)))
+    (values (make-instance 'mcp-protocol:mcp-client :transport transport) transport)))
+
+(deftest-parametrize failed-connection-leaves-the-era-open
+    ((failure legacy era)
+     ('(rpc-protocol:rpc-transport-error :message "connection refused") nil :modern)
+     ('(rpc-protocol:rpc-transport-error :message "connection refused") t :legacy)
+     ('(simple-error :format-control "no route") nil :modern)
+     ('(simple-error :format-control "no route") t :legacy))
+  (multiple-value-bind (client transport)
+      (%flaky-client :failures (list failure) :legacy legacy)
+    (ok (handler-case (progn (mcp-protocol:mcp-initialize client) nil)
+          (error () t)))
+    (ok (equal '("server/discover") (flaky-methods transport)))
+    (ok (eq :unknown (mcp-protocol:mcp-client-era client)))
+    (mcp-protocol:mcp-initialize client)
+    (ok (eq era (mcp-protocol:mcp-client-era client)))
+    (ok (= 1 (length (mcp-protocol:list-tools client))))))
+
+(deftest failed-fallback-leaves-the-era-open
+  (let ((client (%flaky-client
+                 :failures '((rpc-protocol:rpc-error :code -32602 :message "warming up")
+                             (rpc-protocol:rpc-error :code -32603 :message "warming up")))))
+    (ok (signals (mcp-protocol:mcp-initialize client) 'mcp-protocol:mcp-error))
+    (ok (eq :unknown (mcp-protocol:mcp-client-era client)))
+    (mcp-protocol:mcp-initialize client)
+    (ok (eq :modern (mcp-protocol:mcp-client-era client)))))
+
+(deftest failed-discover-of-a-modern-client
+  (let ((client (%flaky-client
+                 :failures '((rpc-protocol:rpc-transport-error :message "refused")))))
+    (setf (mcp-protocol:mcp-client-era client) :modern)
+    (ok (signals (mcp-protocol:mcp-discover client) 'mcp-protocol:mcp-error))
+    (ok (eq :modern (mcp-protocol:mcp-client-era client)))))
+
+;;; #44: a transport that says "timeout" is believed, whatever the clock says
+(deftest transport-timeout-is-mcp-timeout
+  (multiple-value-bind (client transport)
+      (%flaky-client :failures '((rpc-protocol:rpc-timeout :message "no reply")))
+    (let ((error (handler-case (mcp-protocol:list-tools client :timeout 60)
+                   (error (e) e))))
+      (ok (typep error 'mcp-protocol:mcp-timeout))
+      (ok (typep (mcp-protocol:mcp-error-cause error) 'rpc-protocol:rpc-timeout))
+      (ok (equal "notifications/cancelled" (first (flaky-methods transport)))))))
+
+(deftest early-failure-is-no-timeout
+  (multiple-value-bind (client transport)
+      (%flaky-client :failures '((rpc-protocol:rpc-transport-error :message "refused")))
+    (let ((error (handler-case (mcp-protocol:list-tools client :timeout 60)
+                   (error (e) e))))
+      (ok (typep error '(and mcp-protocol:mcp-error (not mcp-protocol:mcp-timeout))))
+      (ok (equal '("tools/list") (flaky-methods transport))))))
+
+;;; #51: the one MCP-ERROR → RPC-ERROR mapping
+
+(defun %mapped (&rest initargs)
+  "→ (code message data) of the RPC-ERROR an MCP-ERROR with INITARGS becomes."
+  (handler-case
+      (mcp-protocol:with-mcp-errors-as-rpc-errors ()
+        (apply #'error 'mcp-protocol:mcp-error initargs))
+    (rpc-protocol:rpc-error (e)
+      (list (rpc-protocol:rpc-error-code e) (rpc-protocol:rpc-error-message e)
+            (rpc-protocol:rpc-error-data e)))))
+
+(deftest-parametrize mcp-error-as-rpc-error
+    ((initargs expected)
+     ('(:message "no" :code -32000 :data (1 2)) '(-32000 "no" (1 2)))
+     ('(:message nil :code nil) '(-32603 "mcp error" nil))
+     ('() '(-32603 "MCP error" nil)))
+  (ok (equal expected (apply #'%mapped initargs))))
+
+(deftest mcp-error-mapping-leaves-the-rest
+  (ok (equal '(1 2) (multiple-value-list
+                     (mcp-protocol:with-mcp-errors-as-rpc-errors () (values 1 2)))))
+  (ok (signals (mcp-protocol:with-mcp-errors-as-rpc-errors () (error "other")) 'simple-error)))
 
 (defun %modern-meta ()
   (mcp-protocol:json-object
@@ -395,6 +486,74 @@
     (ok (hash-table-p got))
     (ok (equal "assistant" (gethash "role" got)))))
 
+;;; #47: the restarts reach through CALL-TOOL on a server
+
+(defun %asking-server (function)
+  "A server whose tool \"ask\" calls FUNCTION."
+  (let ((server (make-instance 'mcp-protocol:mcp-server :name "asks" :version "0.1.0")))
+    (mcp-protocol:register-tool
+     server
+     (mcp-protocol:make-mcp-tool
+      "ask" :input-schema (mcp-protocol:json-object "type" "object")
+      :handler (lambda (args)
+                 (declare (ignore args))
+                 (funcall function))))
+    server))
+
+(defun %call-ask (server)
+  (mcp-protocol:call-tool server "ask" (mcp-protocol:json-object)))
+
+(defun %content-text (result)
+  (gethash "text" (elt (gethash "content" result) 0)))
+
+(deftest provide-input-through-call-tool
+  (let ((server (%asking-server (lambda ()
+                                  (format nil "got ~a" (mcp-protocol:request-roots))))))
+    (ok (equal "got roots!"
+               (%content-text
+                (handler-bind ((mcp-protocol:mcp-input-required
+                                 (lambda (c) (mcp-protocol:invoke-provide-input "roots!" c))))
+                  (%call-ask server)))))))
+
+(deftest decline-input-through-call-tool
+  (let ((server (%asking-server #'mcp-protocol:request-roots)))
+    (ok (equal "input declined"
+               (handler-case
+                   (handler-bind ((mcp-protocol:mcp-input-required
+                                    #'mcp-protocol:auto-decline-input))
+                     (%call-ask server))
+                 (mcp-protocol:mcp-error (e) (mcp-protocol:mcp-error-message e)))))))
+
+(deftest unanswered-input-is-an-error
+  "Nobody answers: an MCP-ERROR that names the requests, never NIL as the answer."
+  (let* ((server (%asking-server #'mcp-protocol:request-roots))
+         (error (handler-case (progn (%call-ask server) nil)
+                  (mcp-protocol:mcp-error (e) e))))
+    (ok (typep error 'mcp-protocol:mcp-error))
+    (ok (eql -32603 (mcp-protocol:mcp-error-code error)))
+    (ok (equal "roots/list"
+               (mcp-protocol:param
+                (mcp-protocol:param (mcp-protocol:param (mcp-protocol:mcp-error-data error)
+                                                        "inputRequests")
+                                    "roots")
+                "method")))))
+
+(deftest call-tool-keeps-the-restarts-of-an-mcp-error
+  (let ((server (%asking-server
+                 (lambda ()
+                   (restart-case (error 'mcp-protocol:mcp-error :message "no" :code -32000)
+                     (use-value (value) value))))))
+    (ok (equal "fine"
+               (%content-text
+                (handler-bind ((mcp-protocol:mcp-error
+                                 (lambda (c) (mcp-protocol:invoke-use-value "fine" c))))
+                  (%call-ask server)))))))
+
+(deftest call-tool-makes-other-errors-a-result
+  (let ((result (%call-ask (%asking-server (lambda () (error "broken: ~a" 7))))))
+    (ok (eq t (gethash "isError" result)))
+    (ok (equal "broken: 7" (%content-text result)))))
+
 (deftest unhandled-input-required-still-maps
   (let ((server (%echo-server)))
     (mcp-protocol:register-tool
@@ -523,6 +682,68 @@
       (ok (equal "test" (gethash "logger" (cdr (second events)))))
       (ok (equal "tok-1" (gethash "progressToken" (cdr (third events)))))
       (ok (= 2 (gethash "total" (cdr (third events))))))))
+
+;;; #46: a 2026-07-28 request gets the log messages its logLevel asks for
+
+(defun %logging-server (level)
+  "→ (values SERVER SENT) as %NOTIFYING-SERVER; its tool \"log\" logs once at LEVEL."
+  (multiple-value-bind (server sent) (%notifying-server)
+    (mcp-protocol:register-tool
+     server
+     (mcp-protocol:make-mcp-tool
+      "log" :input-schema (mcp-protocol:json-object "type" "object")
+      :handler (lambda (args)
+                 (declare (ignore args))
+                 (mcp-protocol:mcp-log server level "x")
+                 "done")))
+    (values server sent)))
+
+(defun %call-log (server meta)
+  (mcp-protocol:dispatch-mcp-method
+   server "tools/call"
+   (mcp-protocol:json-object "name" "log" "arguments" (mcp-protocol:json-object)
+                             "_meta" (or meta :omit))))
+
+(deftest-parametrize modern-request-log-level
+    ((asked level sent-count)
+     (nil "emergency" 0)
+     ("error" "debug" 0)
+     ("error" "warning" 0)
+     ("error" "error" 1)
+     ("error" "critical" 1)
+     ("debug" "debug" 1))
+  (multiple-value-bind (server sent) (%logging-server level)
+    (let ((meta (%modern-meta)))
+      (when asked
+        (setf (gethash "io.modelcontextprotocol/logLevel" meta) asked))
+      (%call-log server meta)
+      (ok (= sent-count (length (funcall sent)))))))
+
+(deftest modern-request-ignores-the-server-default
+  (multiple-value-bind (server sent) (%logging-server "error")
+    (setf (mcp-protocol:mcp-server-log-level server) "debug")
+    (%call-log server (%modern-meta))
+    (ok (null (funcall sent)))))
+
+(deftest legacy-session-log-level-unchanged
+  (multiple-value-bind (server sent) (%logging-server "info")
+    (mcp-protocol:mcp-initialize server :protocol-version "2025-11-25")
+    (%call-log server nil)
+    (ok (= 1 (length (funcall sent))))
+    (mcp-protocol:set-log-level server "error")
+    (%call-log server nil)
+    (ok (= 1 (length (funcall sent))))))
+
+(deftest modern-session-logs-nothing-outside-a-request
+  (multiple-value-bind (server sent) (%notifying-server)
+    (mcp-protocol:dispatch-mcp-method
+     server "server/discover" (mcp-protocol:json-object "_meta" (%modern-meta)))
+    (mcp-protocol:mcp-log server "emergency" "x")
+    (ok (null (funcall sent)))
+    ;; a client that sends logging/setLevel all the same has asked
+    (mcp-protocol:set-log-level server "error")
+    (mcp-protocol:mcp-log server "error" "x")
+    (ok (= 1 (length (funcall sent))))))
 
 (deftest dynamic-notifier-wins
   (multiple-value-bind (server sent) (%notifying-server)

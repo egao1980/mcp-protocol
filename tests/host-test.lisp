@@ -59,41 +59,30 @@
     (declare (ignore params))
     (%obj "role" "assistant" "content" (%obj "type" "text" "text" text) "model" "m" "stopReason" "endTurn")))
 
+(defun %host (pair seen era sampling elicitation roots)
+  "Give PAIR a %HOST-SERVER and the client's handlers. → the client."
+  (let ((client (pair-client pair))
+        (server (%host-server)))
+    (setf (mcp-protocol:mcp-client-era client) era
+          (mcp-protocol:mcp-client-sampling-handler client) sampling
+          (mcp-protocol:mcp-client-elicitation-handler client) elicitation
+          (mcp-protocol:mcp-client-roots client) roots
+          (pair-handler pair)
+          (lambda (method params)
+            (push (cons method params) (car seen))
+            (mcp-protocol:with-mcp-errors-as-rpc-errors ()
+              (mcp-protocol:dispatch-mcp-method server method params))))
+    client))
+
 (defmacro with-host-pair ((client seen &key (era :unknown) sampling elicitation roots) &body body)
-  "CLIENT (with the given handlers) talks to %HOST-SERVER over an in-memory
-pair; SEEN is a list cell whose car collects (method . params) of every
-request the server got, newest first."
-  (let ((server (gensym "SERVER")) (st (gensym "ST")) (ct (gensym "CT")) (thread (gensym "THREAD"))
-        (on-n (gensym)) (on-r (gensym)))
-    `(let* ((,server (%host-server))
-            (,seen (list '()))
-            (,client (make-instance 'mcp-protocol:mcp-client
-                                    :name "host-test" :version "0.1.0" :era ,era
-                                    :sampling-handler ,sampling :elicitation-handler ,elicitation
-                                    :roots ,roots)))
-       (multiple-value-bind (,on-n ,on-r) (mcp-protocol:mcp-client-transport-handlers ,client)
-         (multiple-value-bind (,st ,ct)
-             (rpc-backend-stdio:make-stdio-rpc-pair :on-notification ,on-n :on-request ,on-r
-                                                    :dispatch :concurrent)
-           (setf (mcp-protocol:mcp-client-transport ,client) ,ct)
-           (let ((,thread
-                   (bt2:make-thread
-                    (lambda ()
-                      (ignore-errors
-                       (rpc-protocol:rpc-serve
-                        (lambda (method params)
-                          (push (cons method params) (car ,seen))
-                          (handler-case (mcp-protocol:dispatch-mcp-method ,server method params)
-                            (mcp-protocol:mcp-error (c)
-                              (error 'rpc-protocol:rpc-error
-                                     :message (or (mcp-protocol:mcp-error-message c) "mcp error")
-                                     :code (or (mcp-protocol:mcp-error-code c) -32603)
-                                     :data (mcp-protocol:mcp-error-data c)))))
-                        :transport ,st)))
-                    :name "host test server")))
-             (unwind-protect (progn ,@body)
-               (rpc-backend-stdio:close-stdio-rpc-transport ,ct :force t)
-               (ignore-errors (bt2:join-thread ,thread)))))))))
+  "CLIENT (with the given handlers) talks to %HOST-SERVER over a SERVED-PAIR; SEEN is
+a list cell whose car collects (method . params) of every request the server got,
+newest first."
+  (let ((pair (gensym "PAIR")))
+    `(rove-fixtures:with-fixture (,pair served-pair)
+       (let* ((,seen (list '()))
+              (,client (%host ,pair ,seen ,era ,sampling ,elicitation ,roots)))
+         ,@body))))
 
 (defun %seen-capabilities (seen method)
   "The client capabilities of the newest METHOD request SEEN: initialize's

@@ -49,36 +49,62 @@
                                              :handler (lambda (args) (declare (ignore args)) "x"))))
     server))
 
+(defstruct (pair (:constructor %make-pair (client client-end server-end)))
+  "A client, and the server's end of its in-memory stdio pair. HANDLER, a function
+(METHOD PARAMS), answers there; set it before the first request."
+  client client-end server-end handler)
+
+(defun %open-pair ()
+  (let ((client (make-instance 'mcp-protocol:mcp-client :name "test-client" :version "0.1.0")))
+    (multiple-value-bind (on-notification on-request)
+        (mcp-protocol:mcp-client-transport-handlers client)
+      (multiple-value-bind (server-end client-end)
+          (rpc-backend-stdio:make-stdio-rpc-pair
+           :on-notification on-notification :on-request on-request :dispatch :concurrent)
+        (setf (mcp-protocol:mcp-client-transport client) client-end)
+        (%make-pair client client-end server-end)))))
+
+(rove-fixtures:deffixture served-pair ()
+  "A PAIR whose server end is served by a thread; its transport handlers come from
+MCP-CLIENT-TRANSPORT-HANDLERS."
+  (let* ((pair (%open-pair))
+         (thread (bt2:make-thread
+                  (lambda ()
+                    (ignore-errors
+                      (rpc-protocol:rpc-serve
+                       (lambda (method params) (funcall (pair-handler pair) method params))
+                       :transport (pair-server-end pair))))
+                  :name "fixture mcp server")))
+    (rove-fixtures:yield pair)
+    (rpc-backend-stdio:close-stdio-rpc-transport (pair-client-end pair) :force t)
+    (ignore-errors (bt2:join-thread thread))))
+
+(defun %wire (pair server page-size on-tools-changed hook log-handler)
+  "Give PAIR its SERVER and the client's callbacks, and connect. → the client."
+  (let ((client (pair-client pair)))
+    (setf (mcp-protocol:mcp-client-on-tools-changed client) on-tools-changed
+          (mcp-protocol:mcp-client-notification-hook client) hook
+          (mcp-protocol:mcp-client-log-handler client) log-handler
+          (mcp-protocol:mcp-server-notifier server)
+          (lambda (method params)
+            (rpc-protocol:rpc-notify method params :transport (pair-server-end pair)))
+          (pair-handler pair)
+          (lambda (method params)
+            (let ((mcp-protocol:*mcp-page-size* page-size))
+              (mcp-protocol:with-mcp-errors-as-rpc-errors ()
+                (mcp-protocol:dispatch-mcp-method server method params)))))
+    (mcp-protocol:mcp-initialize client)
+    client))
+
 (defmacro with-wired-client ((client server &key (page-size 50) (extra-tools 0)
-                                             on-tools-changed hook log-handler)
+                                              on-tools-changed hook log-handler)
                              &body body)
-  "CLIENT talks to SERVER over an in-memory stdio pair; the client's
-transport handlers come from MCP-CLIENT-TRANSPORT-HANDLERS."
-  (let ((st (gensym "ST")) (ct (gensym "CT")) (thread (gensym "THREAD"))
-        (on-n (gensym)) (on-r (gensym)))
-    `(let* ((,server (%fixture-server :extra-tools ,extra-tools))
-            (,client (make-instance 'mcp-protocol:mcp-client
-                                    :name "test-client" :version "0.1.0"
-                                    :on-tools-changed ,on-tools-changed
-                                    :notification-hook ,hook
-                                    :log-handler ,log-handler)))
-       (multiple-value-bind (,on-n ,on-r) (mcp-protocol:mcp-client-transport-handlers ,client)
-         (multiple-value-bind (,st ,ct)
-             (rpc-backend-stdio:make-stdio-rpc-pair :on-notification ,on-n :on-request ,on-r
-                                                    :dispatch :concurrent)
-           (setf (mcp-protocol:mcp-client-transport ,client) ,ct
-                 (mcp-protocol:mcp-server-notifier ,server)
-                 (lambda (method params)
-                   (rpc-protocol:rpc-notify method params :transport ,st)))
-           (let ((,thread (bt2:make-thread
-                           (lambda ()
-                             (let ((mcp-protocol:*mcp-page-size* ,page-size))
-                               (ignore-errors (mcp-protocol:serve-mcp ,server :transport ,st))))
-                           :name "fixture mcp server")))
-             (unwind-protect
-                  (progn (mcp-protocol:mcp-initialize ,client) ,@body)
-               (rpc-backend-stdio:close-stdio-rpc-transport ,ct :force t)
-               (ignore-errors (bt2:join-thread ,thread)))))))))
+  "BODY with CLIENT connected to a %FIXTURE-SERVER, SERVER, over a SERVED-PAIR."
+  (let ((pair (gensym "PAIR")))
+    `(rove-fixtures:with-fixture (,pair served-pair)
+       (let* ((,server (%fixture-server :extra-tools ,extra-tools))
+              (,client (%wire ,pair ,server ,page-size ,on-tools-changed ,hook ,log-handler)))
+         ,@body))))
 
 (defun %tool (tools name)
   (find name tools :key #'mcp-protocol:mcp-tool-name :test #'string=))
@@ -175,6 +201,19 @@ transport handlers come from MCP-CLIENT-TRANSPORT-HANDLERS."
       (ok (%wait-until (lambda () (member "notifications/message" seen :test #'string=))))
       (ok (= 1 (length logs)))
       (ok (equal "touched" (mcp-protocol::mcp-log-message-data (first logs)))))))
+
+;;; #46: what a 2026-07-28 client says of log messages
+(deftest modern-client-asks-for-log-messages
+  (let ((logs '()))
+    (with-wired-client (client server :log-handler (lambda (m) (push m logs)))
+      (mcp-protocol:set-log-level client "error") ; "touch" logs below it
+      (ok (equal "error" (mcp-protocol:mcp-client-log-level client)))
+      (mcp-protocol:call-tool client "touch" (%obj))
+      (ok (%wait-until (lambda () (= 1 (mcp-protocol:mcp-client-tools-generation client)))))
+      (mcp-protocol:set-log-level client "debug")
+      (mcp-protocol:call-tool client "touch" (%obj))
+      (ok (%wait-until (lambda () (= 2 (mcp-protocol:mcp-client-tools-generation client)))))
+      (ok (%wait-until (lambda () (= 1 (length logs))))))))
 
 (deftest client-handle-notification-errors-dropped
   (let ((client (make-instance 'mcp-protocol:mcp-client
