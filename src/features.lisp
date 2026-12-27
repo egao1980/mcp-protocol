@@ -543,36 +543,37 @@ path. Malformed or overlong escapes signal MCP-ERROR."
                                 (setf (aref v p) next))
                        v))
          (failed (make-array (* (1+ k) (1+ n)) :element-type 'bit :initial-element 0)))
-    (labels ((walk (i pos acc)
+    (labels (;; One function that calls itself, not two that call each other: on CCL up to
+             ;; 1.14 a closure that refers to one made after it can go wrong when other
+             ;; threads allocate (egao1980/cl-stack#1359).
+             (walk (i pos acc)
                (let ((key (+ (* i (1+ n)) pos)))
-                 (if (= 1 (sbit failed key))
-                     nil
-                     (or (step-part i pos acc)
-                         (progn (setf (sbit failed key) 1) nil)))))
-             (step-part (i pos acc)
-               (if (= i k)
-                   (and (= pos n) (or (reverse acc) t))
-                   (let ((part (aref parts i)))
-                     (if (stringp part)
-                         (let ((end (+ pos (length part))))
-                           (and (<= end n) (string= part uri :start2 pos :end2 end)
-                                (walk (1+ i) end acc)))
-                         (destructuring-bind (name reserved) (rest part)
-                           (let ((limit (if reserved n (aref next-slash pos)))
-                                 (next (and (< (1+ i) k) (aref parts (1+ i)))))
-                             (flet ((try (end)
-                                      (walk (1+ i) end (acons name (cons pos end) acc))))
-                               (cond
-                                 ((null next)
-                                  (and (= limit n) (> n pos) (try n)))
-                                 ((stringp next)
-                                  (let ((occ (aref occurrences (1+ i))))
-                                    (loop for end = (aref occ limit) then (aref occ (1- end))
-                                          while (> end pos)
-                                          do (let ((m (try end))) (when m (return m))))))
-                                 (t
-                                  (loop for end from limit downto (1+ pos)
-                                        do (let ((m (try end))) (when m (return m))))))))))))))
+                 (cond
+                   ((= 1 (sbit failed key)) nil)
+                   ((if (= i k)
+                        (and (= pos n) (or (reverse acc) t))
+                        (let ((part (aref parts i)))
+                          (if (stringp part)
+                              (let ((end (+ pos (length part))))
+                                (and (<= end n) (string= part uri :start2 pos :end2 end)
+                                     (walk (1+ i) end acc)))
+                              (destructuring-bind (name reserved) (rest part)
+                                (let ((limit (if reserved n (aref next-slash pos)))
+                                      (next (and (< (1+ i) k) (aref parts (1+ i)))))
+                                  (flet ((try (end)
+                                           (walk (1+ i) end (acons name (cons pos end) acc))))
+                                    (cond
+                                      ((null next)
+                                       (and (= limit n) (> n pos) (try n)))
+                                      ((stringp next)
+                                       (let ((occ (aref occurrences (1+ i))))
+                                         (loop for end = (aref occ limit) then (aref occ (1- end))
+                                               while (> end pos)
+                                               do (let ((m (try end))) (when m (return m))))))
+                                      (t
+                                       (loop for end from limit downto (1+ pos)
+                                             do (let ((m (try end))) (when m (return m)))))))))))))
+                   (t (setf (sbit failed key) 1) nil)))))
       (let ((m (and
                 ;; quick refusals: a literal that never occurs, or a last literal
                 ;; that is not the URI's tail
