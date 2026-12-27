@@ -164,6 +164,8 @@
    #:dispatch-mcp-method
    #:serve-mcp
    #:make-text-content
+   #:make-image-content
+   #:make-audio-content
    #:tool-result
    #:json-object
    #:param

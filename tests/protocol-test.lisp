@@ -634,3 +634,53 @@
                    (gethash "name" (gethash "io.modelcontextprotocol/serverInfo" meta)))))
       ;; the handler's own object is not written to
       (ok (null (gethash "io.modelcontextprotocol/serverInfo" app-meta))))))
+
+;;; #40: image and audio content blocks
+
+(defun %octets (&rest octets)
+  (make-array (length octets) :element-type '(unsigned-byte 8) :initial-contents octets))
+
+(deftest media-content-blocks
+  (flet ((field (block key) (gethash key block)))
+    (loop for (make type mime) in (list (list #'mcp-protocol:make-image-content "image" "image/png")
+                                        (list #'mcp-protocol:make-audio-content "audio" "audio/wav"))
+          for block = (funcall make (%octets 137 80 78 255) mime)
+          do (testing type
+               (ok (equal type (field block "type")))
+               (ok (equal mime (field block "mimeType")))
+               (ok (equal "iVBO/w==" (field block "data")) "octets become padded base64")
+               (ok (= 3 (hash-table-count block)) "no annotations key unless given")))
+    (testing "a base64 string is taken as it is"
+      (ok (equal "iVBO/w==" (field (mcp-protocol:make-image-content "iVBO/w==" "image/png") "data"))))
+    (testing "octets in a vector of any element type"
+      (ok (equal "iVBO/w==" (field (mcp-protocol:make-image-content (vector 137 80 78 255) "image/png")
+                                   "data"))))
+    (testing "annotations"
+      (let ((given (field (mcp-protocol:make-image-content
+                           "" "image/png"
+                           :annotations (mcp-protocol:make-mcp-annotations :audience '("user")
+                                                                           :priority 0.5))
+                          "annotations")))
+        (ok (equalp #("user") (field given "audience")))
+        (ok (= 0.5 (field given "priority")))
+        (ok (= 2 (hash-table-count given))))
+      (let ((object (mcp-protocol:json-object "priority" 1)))
+        (ok (eq object (field (mcp-protocol:make-image-content "" "image/png" :annotations object)
+                              "annotations")))))
+    (testing "what is neither octets nor a string is refused"
+      (ok (signals (mcp-protocol:make-image-content nil "image/png") 'type-error))
+      (ok (signals (mcp-protocol:make-image-content (vector 1 256) "image/png") 'type-error))
+      (ok (signals (mcp-protocol:make-image-content "" nil) 'type-error)))
+    (testing "a tool may return a list of them"
+      (let ((server (make-instance 'mcp-protocol:mcp-server)))
+        (mcp-protocol:register-tool
+         server (mcp-protocol:make-mcp-tool
+                 "shot" :handler (lambda (args)
+                                   (declare (ignore args))
+                                   (list (mcp-protocol:make-text-content "a shot")
+                                         (mcp-protocol:make-image-content (%octets 1 2 3) "image/png")))))
+        (let ((blocks (coerce (field (mcp-protocol:call-tool server "shot" (mcp-protocol:json-object))
+                                     "content")
+                              'list)))
+          (ok (equal '("text" "image") (mapcar (lambda (b) (field b "type")) blocks)))
+          (ok (equal "AQID" (field (second blocks) "data"))))))))
