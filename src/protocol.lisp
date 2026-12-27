@@ -567,12 +567,11 @@ signals MCP-ERROR; DISPATCH-MCP-METHOD answers input_required."
       ;; unwound only for an error that becomes the result
       (handler-bind ((error (lambda (e)
                               (unless (typep e 'mcp-error)
-                                progn
-                                  (log-protocol:warn "tool failed" :tool name :id *mcp-request-id*
-                                                                   :condition (%condition-type e))
-                                  (return-from call-tool
-                                    (tool-result (list (make-text-content (format nil "~a" e)))
-                                                 :is-error t))))))
+                                (log-protocol:warn "tool failed" :tool name :id *mcp-request-id*
+                                                                 :condition (%condition-type e))
+                                (return-from call-tool
+                                  (tool-result (list (make-text-content (format nil "~a" e)))
+                                               :is-error t))))))
         (%coerce-tool-result (funcall fn arguments))))))
 
 (defmethod list-resources ((server mcp-server) &key cursor)
