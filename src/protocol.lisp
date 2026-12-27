@@ -90,8 +90,9 @@ Without TIMEOUT the transport chooses the id, as in 0.3."
           (start (get-internal-real-time)))
       (%with-method-span (method params :client id)
                          (handler-case
-                             (rpc-protocol:rpc-call method params :transport (%client-transport client)
-                                                                  :timeout timeout :id id)
+                             (rpc-protocol:rpc-call method (%add-trace-context client params)
+                                                    :transport (%client-transport client)
+                                                    :timeout timeout :id id)
                            (rpc-protocol:rpc-error (c)
                              (cond
                                ((and timeout (or (typep c 'rpc-protocol:rpc-timeout)
@@ -847,12 +848,13 @@ logging/setLevel tells the server."
 (defun dispatch-mcp-method (server method params)
   "HANDLER for rpc-serve. METHOD is a string. Returns a JSON-able result. With
 *MCP-REQUEST-ID* bound to the request's id, *MCP-CANCEL-TOKEN* is its cancel token
-meanwhile (0.12.0). Runs in a :SERVER span (0.13.0)."
-  (%with-method-span (method params :server *mcp-request-id*)
-                     (%mark-tool-error
-                      method
-                      (%call-cancelable server method
-                                        (lambda () (%dispatch-mcp-method server method params))))))
+meanwhile (0.12.0). Runs in a :SERVER span, a child of the trace context in _meta
+or else of the current span (0.13.0)."
+  (%with-method-span (method params :server *mcp-request-id* :parent (%remote-parent params))
+    (%mark-tool-error
+     method
+     (%call-cancelable server method
+                       (lambda () (%dispatch-mcp-method server method params))))))
 
 (defun serve-mcp (server &key (transport rpc-protocol:*rpc-transport*))
   (rpc-protocol:rpc-serve

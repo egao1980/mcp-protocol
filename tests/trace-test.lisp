@@ -118,3 +118,66 @@
         (ok (eq :error (telemetry-protocol:telemetry-span-status prompt)))
         (ok (search "exception.type" (%printed prompt)))
         (ng (search "s3cr3t" (%printed prompt)))))))
+
+;;; 0.13.0 (#45): trace context in _meta
+
+(defun %remote-client (seen &rest initargs)
+  "A client whose server starts from no span, as in another process; SEEN's car
+collects the _meta of each request."
+  (let ((server (%echo-server))
+        (transport (rpc-backend-inprocess:make-inprocess-rpc-transport)))
+    (rpc-protocol:rpc-serve
+     (lambda (method params)
+       (push (mcp-protocol:param params "_meta") (car seen))
+       (let ((telemetry-protocol:*current-span* nil)
+             (telemetry-protocol:*current-trace-id* nil))
+         (mcp-protocol:with-mcp-errors-as-rpc-errors ()
+           (mcp-protocol:dispatch-mcp-method server method params))))
+     :transport transport)
+    (apply #'make-instance 'mcp-protocol:mcp-client :transport transport initargs)))
+
+(defun %same-trace-p (parent child)
+  (and (equal (telemetry-protocol:telemetry-span-trace-id parent)
+              (telemetry-protocol:telemetry-span-trace-id child))
+       (equal (telemetry-protocol:telemetry-span-id parent)
+              (telemetry-protocol:telemetry-span-parent-id child))))
+
+(deftest-parametrize trace-context-reaches-the-server ((era) (:modern) (:legacy))
+  (with-spans (spans)
+    (let* ((seen (list '()))
+           (client (%remote-client seen :era era :trace-context t)))
+      (mcp-protocol:mcp-initialize client)
+      (mcp-protocol:call-tool client "echo" (%obj "msg" "x"))
+      (ok (%same-trace-p (first (%spans-of (spans) :client "tools/call echo"))
+                         (first (%spans-of (spans) :server "tools/call echo"))))
+      (ok (null (mcp-protocol:param (first (car seen)) "baggage"))))))
+
+(deftest trace-context-is-sent-only-when-asked
+  (with-spans (spans)
+    (let* ((seen (list '()))
+           (client (%remote-client seen)))
+      (mcp-protocol:mcp-initialize client)
+      (mcp-protocol:call-tool client "echo" (%obj "msg" "x"))
+      (ok (= 2 (length (car seen))))
+      (ok (notany (lambda (meta) (mcp-protocol:param meta "traceparent")) (car seen)))
+      (ng (%same-trace-p (first (%spans-of (spans) :client "tools/call echo"))
+                         (first (%spans-of (spans) :server "tools/call echo")))))))
+
+(deftest trace-context-names-its-baggage
+  (with-spans (spans)
+    (let* ((seen (list '()))
+           (client (%remote-client seen :trace-context '("tenant.id"))))
+      (telemetry-protocol:with-telemetry-attributes ("tenant.id" "sales" "other" "private")
+        (mcp-protocol:mcp-initialize client))
+      (ok (stringp (mcp-protocol:param (first (car seen)) "traceparent")))
+      (ok (equal "tenant.id=sales" (mcp-protocol:param (first (car seen)) "baggage")))
+      (ok (spans)))))
+
+(deftest-parametrize malformed-trace-context-is-ignored
+    ((value) ("nonsense") (5) (:null))
+  (with-spans (spans)
+    (mcp-protocol:dispatch-mcp-method
+     (%echo-server) "ping" (%obj "_meta" (%obj "traceparent" value)))
+    (let ((span (first (%spans-of (spans) :server "ping"))))
+      (ok (eq :ok (telemetry-protocol:telemetry-span-status span)))
+      (ok (null (telemetry-protocol:telemetry-span-parent-id span))))))

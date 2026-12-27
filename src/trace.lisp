@@ -28,12 +28,14 @@
       ,@(when (stringp version) `("mcp.protocol.version" ,version))
       ,@(when tool `(,telemetry-protocol:+gen-ai-tool-name+ ,tool)))))
 
-(defmacro %with-method-span ((method params kind id) &body body)
+(defmacro %with-method-span ((method params kind id &key (parent 'telemetry-protocol:*current-span*))
+                             &body body)
   "BODY in the span of one MCP method. A span keeps the type of an error, not its
 text; that holds for the spans opened within BODY as well."
   `(let ((telemetry-protocol:*record-exception-messages* nil))
      (telemetry-protocol:with-span ((%span-name ,method ,params)
                                     :kind ,kind
+                                    :parent ,parent
                                     :attributes (%span-attributes ,method ,params ,id))
        ,@body)))
 
@@ -44,3 +46,27 @@ text; that holds for the spans opened within BODY as well."
      telemetry-protocol:*telemetry-backend* telemetry-protocol:*current-span*
      telemetry-protocol:+error-type+ "tool_error"))
   result)
+
+;;; 0.13.0 (#45): W3C trace context in _meta. 2026-07-28 reserves the bare keys
+;;; traceparent, tracestate and baggage for it. 2025-11-25 does not name them but
+;;; allows keys without a prefix, so both eras work alike.
+
+(defun %remote-parent (params)
+  "The parent of the server's span: the trace context in PARAMS' _meta, else the
+current span. The baggage there is the client's claim and is not used."
+  (let ((meta (param params "_meta")))
+    (or (and (hash-table-p meta)
+             (values (telemetry-protocol:extract-trace-context meta)))
+        telemetry-protocol:*current-span*)))
+
+(defun %add-trace-context (client params)
+  "PARAMS, its _meta with the context of the current span when CLIENT sends it."
+  (let* ((send (mcp-client-trace-context client))
+         (headers (and send (telemetry-protocol:inject-trace-context
+                             :baggage (and (listp send) send)))))
+    (when headers
+      (let ((meta (or (param params "_meta")
+                      (setf (gethash "_meta" params) (json-object)))))
+        (loop for (key . value) in headers
+              do (setf (gethash key meta) value))))
+    params))

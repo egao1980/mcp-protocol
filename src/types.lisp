@@ -202,6 +202,11 @@ transport has no such path.")))
    (log-level :initarg :log-level :accessor mcp-client-log-level :initform nil
               :documentation "Lowest level of log message a 2026-07-28 request asks
 for (_meta logLevel). NIL: every level with a LOG-HANDLER, else none.")
+   (trace-context :initarg :trace-context :accessor mcp-client-trace-context
+                  :initform nil
+                  :documentation "What each request's _meta tells this server of the
+caller's trace. NIL: nothing. T: traceparent and tracestate. A list: those, and the
+baggage it names (items as TELEMETRY-PROTOCOL:INJECT-TRACE-CONTEXT :BAGGAGE).")
    (progress-handler :initarg :progress-handler
                      :accessor mcp-client-progress-handler :initform nil)
    ;; 0.4.0 (#14, given slots; behaviour in src/client.lisp)
