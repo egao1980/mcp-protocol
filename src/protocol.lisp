@@ -460,8 +460,12 @@ EXTRA's (server-owned keys win). OWN itself is not written to."
     (%rpc-call client "ping" (json-object))))
 
 (defgeneric mcp-cancel (peer &key request-id reason)
+  (:documentation "On a client: send notifications/cancelled for REQUEST-ID. On a
+server: what an arriving one does, cancelling the *MCP-CANCEL-TOKEN* of the
+request that runs under REQUEST-ID in the current session (0.12.0); an id that is
+not running is ignored.")
   (:method ((server mcp-server) &key request-id reason)
-    (declare (ignore request-id reason))
+    (%cancel-running server request-id reason)
     t)
   (:method ((client mcp-client) &key request-id reason)
     (%rpc-notify client "notifications/cancelled"
@@ -683,8 +687,8 @@ up to the round limit; then MCP-ERROR."
       (%paginate items cursor)
     (values (map 'vector encoder page) next)))
 
-(defun dispatch-mcp-method (server method params)
-  "HANDLER for rpc-serve. METHOD is a string. Returns a JSON-able result."
+(defun %dispatch-mcp-method (server method params)
+  "DISPATCH-MCP-METHOD without the cancel token."
   (let ((params (%ensure-params params)))
     (%check-version params)
     (%check-modern-meta method params)
@@ -793,6 +797,13 @@ up to the round limit; then MCP-ERROR."
              (input-required-result (mcp-input-required-requests c)
                                     (mcp-input-required-state c))
              t meta)))))))
+
+(defun dispatch-mcp-method (server method params)
+  "HANDLER for rpc-serve. METHOD is a string. Returns a JSON-able result. With
+*MCP-REQUEST-ID* bound to the request's id, *MCP-CANCEL-TOKEN* is its cancel token
+meanwhile (0.12.0)."
+  (%call-cancelable server method
+                    (lambda () (%dispatch-mcp-method server method params))))
 
 (defun serve-mcp (server &key (transport rpc-protocol:*rpc-transport*))
   (rpc-protocol:rpc-serve
