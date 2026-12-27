@@ -321,6 +321,10 @@ over MCP-SERVER-NOTIFIER.")
 (defvar *progress-token* nil
   "progressToken from _meta of the request being handled, or NIL.")
 
+(defvar *request-log-level* :session
+  "What the request being handled says of log messages. A 2026-07-28 request: its
+_meta logLevel, or NIL (it wants none). :SESSION: the session decides.")
+
 (defun mcp-notify (server method params)
   "Send notification METHOD with PARAMS to the client of SERVER.
 T when sent; NIL when the current transport has no path for it."
@@ -334,16 +338,29 @@ T when sent; NIL when the current transport has no path for it."
     (error 'mcp-error :message (format nil "invalid log level ~s" level)
                       :code rpc-protocol:+invalid-params+)))
 
+(defun %session-minimum-log-level (server)
+  "→ the lowest level the current session gets, NIL for all, or :NONE."
+  (multiple-value-bind (level version)
+      (%with-server-lock (server)
+        (let ((state (%session-state server *mcp-session*)))
+          (and state (values (%session-log-level state) (%session-protocol-version state)))))
+    (cond (level)
+          ;; negotiated 2026-07-28: only a request can ask for messages
+          ((modern-protocol-version-p version) :none)
+          (t (mcp-server-log-level server)))))
+
 (defun log-level-enabled-p (server level)
-  "True when LEVEL is at or above the level the client of the current session set
-(else SERVER's default; all levels when neither is set)."
-  (let ((min (or (%with-server-lock (server)
-                   (let ((state (%session-state server *mcp-session*)))
-                     (and state (%session-log-level state))))
-                 (mcp-server-log-level server))))
-    (or (null min)
-        (>= (position level *mcp-log-levels* :test #'string=)
-            (position min *mcp-log-levels* :test #'string=)))))
+  "True when the client wants log messages at LEVEL. In a 2026-07-28 request: LEVEL
+is at or above the _meta logLevel, never without one. Else: at or above the level
+of the current session, or SERVER's default (all levels when neither is set); a
+session of 2026-07-28 gets nothing outside a request."
+  (flet ((rank (level) (position level *mcp-log-levels* :test #'string=)))
+    (let ((min (if (eq *request-log-level* :session)
+                   (%session-minimum-log-level server)
+                   (or *request-log-level* :none))))
+      (cond ((null min) t)
+            ((eq min :none) nil)
+            (t (>= (rank level) (rank min)))))))
 
 (defgeneric mcp-log (peer level data &key logger)
   (:documentation "Emit notifications/message. Deprecated (SEP-2577); kept for the lifecycle window.")

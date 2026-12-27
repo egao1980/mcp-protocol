@@ -199,6 +199,9 @@ transport has no such path.")))
    (elicitation-handler :initarg :elicitation-handler
                         :accessor mcp-client-elicitation-handler :initform nil)
    (log-handler :initarg :log-handler :accessor mcp-client-log-handler :initform nil)
+   (log-level :initarg :log-level :accessor mcp-client-log-level :initform nil
+              :documentation "Lowest level of log message a 2026-07-28 request asks
+for (_meta logLevel). NIL: every level with a LOG-HANDLER, else none.")
    (progress-handler :initarg :progress-handler
                      :accessor mcp-client-progress-handler :initform nil)
    ;; 0.4.0 (#14, given slots; behaviour in src/client.lisp)

@@ -32,7 +32,11 @@ era, whose requests name their version in _meta and, over HTTP, in the headers."
                (json-object "name" (mcp-peer-name client)
                             "version" (mcp-peer-version client))
                "io.modelcontextprotocol/clientCapabilities"
-               (%client-capabilities client)))
+               (%client-capabilities client)
+               "io.modelcontextprotocol/logLevel"
+               (or (mcp-client-log-level client)
+                   (and (mcp-client-log-handler client) (first *mcp-log-levels*))
+                   :omit)))
 
 (defun %ensure-params (params)
   (cond
@@ -665,7 +669,13 @@ up to the round limit; then MCP-ERROR."
              (json-object "notifications" (or filters (json-object)))))
 
 (defmethod set-log-level ((client mcp-client) level &key)
-  (%rpc-call client "logging/setLevel" (json-object "level" level)))
+  "A 2026-07-28 client names LEVEL in every request from now on; before that,
+logging/setLevel tells the server."
+  (%check-log-level level)
+  (setf (mcp-client-log-level client) level)
+  (if (eq (mcp-client-era client) :modern)
+      (json-object)
+      (%rpc-call client "logging/setLevel" (json-object "level" level))))
 
 (defmethod notify-tools-list-changed ((client mcp-client) &key)
   (%rpc-notify client "notifications/tools/list_changed" (json-object)))
@@ -698,8 +708,12 @@ up to the round limit; then MCP-ERROR."
   (let ((params (%ensure-params params)))
     (%check-version params)
     (%check-modern-meta method params)
-    (let ((modern-p (%request-modern-p method params))
-          (meta (%server-result-meta server)))
+    (let* ((modern-p (%request-modern-p method params))
+           (*request-log-level*
+             (if modern-p
+                 (param (param params "_meta") "io.modelcontextprotocol/logLevel")
+                 :session))
+           (meta (%server-result-meta server)))
       (flet ((fail (msg &optional (code rpc-protocol:+invalid-params+))
                (error 'rpc-protocol:rpc-error :message msg :code code))
              (done (obj)

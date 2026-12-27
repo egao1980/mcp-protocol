@@ -176,6 +176,19 @@ transport handlers come from MCP-CLIENT-TRANSPORT-HANDLERS."
       (ok (= 1 (length logs)))
       (ok (equal "touched" (mcp-protocol::mcp-log-message-data (first logs)))))))
 
+;;; #46: what a 2026-07-28 client says of log messages
+(deftest modern-client-asks-for-log-messages
+  (let ((logs '()))
+    (with-wired-client (client server :log-handler (lambda (m) (push m logs)))
+      (mcp-protocol:set-log-level client "error") ; "touch" logs below it
+      (ok (equal "error" (mcp-protocol:mcp-client-log-level client)))
+      (mcp-protocol:call-tool client "touch" (%obj))
+      (ok (%wait-until (lambda () (= 1 (mcp-protocol:mcp-client-tools-generation client)))))
+      (mcp-protocol:set-log-level client "debug")
+      (mcp-protocol:call-tool client "touch" (%obj))
+      (ok (%wait-until (lambda () (= 2 (mcp-protocol:mcp-client-tools-generation client)))))
+      (ok (%wait-until (lambda () (= 1 (length logs))))))))
+
 (deftest client-handle-notification-errors-dropped
   (let ((client (make-instance 'mcp-protocol:mcp-client
                                :on-tools-changed (lambda (c) (declare (ignore c)) (error "boom")))))

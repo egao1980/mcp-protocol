@@ -592,6 +592,68 @@
       (ok (equal "tok-1" (gethash "progressToken" (cdr (third events)))))
       (ok (= 2 (gethash "total" (cdr (third events))))))))
 
+;;; #46: a 2026-07-28 request gets the log messages its logLevel asks for
+
+(defun %logging-server (level)
+  "→ (values SERVER SENT) as %NOTIFYING-SERVER; its tool \"log\" logs once at LEVEL."
+  (multiple-value-bind (server sent) (%notifying-server)
+    (mcp-protocol:register-tool
+     server
+     (mcp-protocol:make-mcp-tool
+      "log" :input-schema (mcp-protocol:json-object "type" "object")
+      :handler (lambda (args)
+                 (declare (ignore args))
+                 (mcp-protocol:mcp-log server level "x")
+                 "done")))
+    (values server sent)))
+
+(defun %call-log (server meta)
+  (mcp-protocol:dispatch-mcp-method
+   server "tools/call"
+   (mcp-protocol:json-object "name" "log" "arguments" (mcp-protocol:json-object)
+                             "_meta" (or meta :omit))))
+
+(deftest-parametrize modern-request-log-level
+    ((asked level sent-count)
+     (nil "emergency" 0)
+     ("error" "debug" 0)
+     ("error" "warning" 0)
+     ("error" "error" 1)
+     ("error" "critical" 1)
+     ("debug" "debug" 1))
+  (multiple-value-bind (server sent) (%logging-server level)
+    (let ((meta (%modern-meta)))
+      (when asked
+        (setf (gethash "io.modelcontextprotocol/logLevel" meta) asked))
+      (%call-log server meta)
+      (ok (= sent-count (length (funcall sent)))))))
+
+(deftest modern-request-ignores-the-server-default
+  (multiple-value-bind (server sent) (%logging-server "error")
+    (setf (mcp-protocol:mcp-server-log-level server) "debug")
+    (%call-log server (%modern-meta))
+    (ok (null (funcall sent)))))
+
+(deftest legacy-session-log-level-unchanged
+  (multiple-value-bind (server sent) (%logging-server "info")
+    (mcp-protocol:mcp-initialize server :protocol-version "2025-11-25")
+    (%call-log server nil)
+    (ok (= 1 (length (funcall sent))))
+    (mcp-protocol:set-log-level server "error")
+    (%call-log server nil)
+    (ok (= 1 (length (funcall sent))))))
+
+(deftest modern-session-logs-nothing-outside-a-request
+  (multiple-value-bind (server sent) (%notifying-server)
+    (mcp-protocol:dispatch-mcp-method
+     server "server/discover" (mcp-protocol:json-object "_meta" (%modern-meta)))
+    (mcp-protocol:mcp-log server "emergency" "x")
+    (ok (null (funcall sent)))
+    ;; a client that sends logging/setLevel all the same has asked
+    (mcp-protocol:set-log-level server "error")
+    (mcp-protocol:mcp-log server "error" "x")
+    (ok (= 1 (length (funcall sent))))))
+
 (deftest dynamic-notifier-wins
   (multiple-value-bind (server sent) (%notifying-server)
     (let ((local '()))
