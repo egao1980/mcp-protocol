@@ -518,11 +518,15 @@ not running is ignored.")
   (%registry-values server #'mcp-server-tools))
 
 (defmethod call-tool ((server mcp-server) name arguments &key)
+  "Run tool NAME. An error of its handler becomes an isError result; an MCP-ERROR
+passes, with the restarts around it. So does MCP-INPUT-REQUIRED: PROVIDE-INPUT
+and DECLINE-INPUT continue the handler. When nobody answers it, a direct call
+signals MCP-ERROR; DISPATCH-MCP-METHOD answers input_required."
   (let ((tool (or (%registry-get server #'mcp-server-tools name)
                   (restart-case
                       (error 'mcp-unknown-tool :name name
-                             :message (format nil "unknown tool ~s" name)
-                             :code rpc-protocol:+invalid-params+)
+                                               :message (format nil "unknown tool ~s" name)
+                                               :code rpc-protocol:+invalid-params+)
                     (use-value (value)
                       :report "Use a supplied tool"
                       value)
@@ -539,13 +543,15 @@ not running is ignored.")
       (unless fn
         (error 'mcp-error :message (format nil "tool ~s has no handler" name)
                           :code rpc-protocol:+invalid-params+))
-      (handler-case
-          (%coerce-tool-result (funcall fn arguments))
-        (mcp-input-required (c) (signal c))
-        (mcp-error (e) (error e))
-        (error (e)
-          (tool-result (list (make-text-content (format nil "~a" e)))
-                       :is-error t))))))
+      ;; HANDLER-BIND: an MCP-ERROR must keep its restarts, so the stack is
+      ;; unwound only for an error that becomes the result
+      (handler-bind ((error (lambda (e)
+                              (unless (typep e 'mcp-error)
+                                (return-from call-tool
+                                  (tool-result
+                                   (list (make-text-content (format nil "~a" e)))
+                                   :is-error t))))))
+        (%coerce-tool-result (funcall fn arguments))))))
 
 (defmethod list-resources ((server mcp-server) &key cursor)
   (declare (ignore cursor))

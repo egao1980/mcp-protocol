@@ -130,10 +130,17 @@ See CALL-WITH-AUTO-RETRY."
   `(call-with-auto-retry (lambda () ,@body) ,@options))
 
 (defun %signal-input-required (&key input-requests request-state)
+  "Signal MCP-INPUT-REQUIRED; MCP-ERROR when no handler answers it. Both
+restarts are there for either."
   (restart-case
-      (signal 'mcp-input-required
-              :input-requests input-requests
-              :request-state request-state)
+      (progn
+        (signal 'mcp-input-required
+                :input-requests input-requests
+                :request-state request-state)
+        (error 'mcp-error
+               :message "input required, and nobody answered"
+               :code rpc-protocol:+internal-error+
+               :data (json-object "inputRequests" input-requests)))
     (provide-input (result)
       :report "Supply the host/client result and continue"
       :interactive (lambda ()

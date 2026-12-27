@@ -395,6 +395,74 @@
     (ok (hash-table-p got))
     (ok (equal "assistant" (gethash "role" got)))))
 
+;;; #47: the restarts reach through CALL-TOOL on a server
+
+(defun %asking-server (function)
+  "A server whose tool \"ask\" calls FUNCTION."
+  (let ((server (make-instance 'mcp-protocol:mcp-server :name "asks" :version "0.1.0")))
+    (mcp-protocol:register-tool
+     server
+     (mcp-protocol:make-mcp-tool
+      "ask" :input-schema (mcp-protocol:json-object "type" "object")
+      :handler (lambda (args)
+                 (declare (ignore args))
+                 (funcall function))))
+    server))
+
+(defun %call-ask (server)
+  (mcp-protocol:call-tool server "ask" (mcp-protocol:json-object)))
+
+(defun %content-text (result)
+  (gethash "text" (elt (gethash "content" result) 0)))
+
+(deftest provide-input-through-call-tool
+  (let ((server (%asking-server (lambda ()
+                                  (format nil "got ~a" (mcp-protocol:request-roots))))))
+    (ok (equal "got roots!"
+               (%content-text
+                (handler-bind ((mcp-protocol:mcp-input-required
+                                 (lambda (c) (mcp-protocol:invoke-provide-input "roots!" c))))
+                  (%call-ask server)))))))
+
+(deftest decline-input-through-call-tool
+  (let ((server (%asking-server #'mcp-protocol:request-roots)))
+    (ok (equal "input declined"
+               (handler-case
+                   (handler-bind ((mcp-protocol:mcp-input-required
+                                    #'mcp-protocol:auto-decline-input))
+                     (%call-ask server))
+                 (mcp-protocol:mcp-error (e) (mcp-protocol:mcp-error-message e)))))))
+
+(deftest unanswered-input-is-an-error
+  "Nobody answers: an MCP-ERROR that names the requests, never NIL as the answer."
+  (let* ((server (%asking-server #'mcp-protocol:request-roots))
+         (error (handler-case (progn (%call-ask server) nil)
+                  (mcp-protocol:mcp-error (e) e))))
+    (ok (typep error 'mcp-protocol:mcp-error))
+    (ok (eql -32603 (mcp-protocol:mcp-error-code error)))
+    (ok (equal "roots/list"
+               (mcp-protocol:param
+                (mcp-protocol:param (mcp-protocol:param (mcp-protocol:mcp-error-data error)
+                                                        "inputRequests")
+                                    "roots")
+                "method")))))
+
+(deftest call-tool-keeps-the-restarts-of-an-mcp-error
+  (let ((server (%asking-server
+                 (lambda ()
+                   (restart-case (error 'mcp-protocol:mcp-error :message "no" :code -32000)
+                     (use-value (value) value))))))
+    (ok (equal "fine"
+               (%content-text
+                (handler-bind ((mcp-protocol:mcp-error
+                                 (lambda (c) (mcp-protocol:invoke-use-value "fine" c))))
+                  (%call-ask server)))))))
+
+(deftest call-tool-makes-other-errors-a-result
+  (let ((result (%call-ask (%asking-server (lambda () (error "broken: ~a" 7))))))
+    (ok (eq t (gethash "isError" result)))
+    (ok (equal "broken: 7" (%content-text result)))))
+
 (deftest unhandled-input-required-still-maps
   (let ((server (%echo-server)))
     (mcp-protocol:register-tool
