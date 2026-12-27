@@ -120,6 +120,50 @@ transport chooses the id, as in 0.3."
 (defun make-text-content (text)
   (json-object "type" "text" "text" (if (stringp text) text (princ-to-string text))))
 
+(defun %annotations-json (annotations)
+  "ANNOTATIONS (an MCP-ANNOTATIONS, or a JSON object taken as it is) as JSON."
+  (etypecase annotations
+    (hash-table annotations)
+    (mcp-annotations
+     (let ((object (json-object)))
+       (flet ((add (key value)
+                (when value (setf (gethash key object) value))))
+         (add "audience" (coerce (mcp-annotations-audience annotations) 'simple-vector))
+         (add "priority" (mcp-annotations-priority annotations))
+         (add "lastModified" (mcp-annotations-last-modified annotations)))
+       object))))
+
+(defun %octets (data)
+  "DATA, a vector, as a simple vector of octets, or a TYPE-ERROR."
+  (map '(simple-array (unsigned-byte 8) (*))
+       ;; ABCL's COERCE takes 256 without an error
+       (lambda (octet) (check-type octet (unsigned-byte 8)) octet)
+       data))
+
+(defun %media-content (type data mime-type annotations)
+  (check-type data vector)
+  (check-type mime-type string)
+  (let ((block (json-object "type" type
+                            "data" (if (stringp data)
+                                       data
+                                       (encoding-protocol:encode
+                                        (%octets data)
+                                        :encoding :base64))
+                            "mimeType" mime-type)))
+    (when annotations
+      (setf (gethash "annotations" block) (%annotations-json annotations)))
+    block))
+
+(defun make-image-content (data mime-type &key annotations)
+  "An image content block for a tool result, prompt or sampling message. DATA is
+a vector of octets, or a string that is base64 already. ANNOTATIONS: an
+MCP-ANNOTATIONS or a JSON object."
+  (%media-content "image" data mime-type annotations))
+
+(defun make-audio-content (data mime-type &key annotations)
+  "An audio content block; arguments as MAKE-IMAGE-CONTENT."
+  (%media-content "audio" data mime-type annotations))
+
 (defun tool-result (content &key is-error)
   (json-object "content" (if (listp content) (coerce content 'vector) content)
                "isError" (if is-error t :omit)))

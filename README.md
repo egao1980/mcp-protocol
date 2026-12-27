@@ -97,3 +97,12 @@ MIT
 (defmethod mcp-protocol:mcp-session-ended ((server my-server) session)
   (remhash session (my-server-images server)))
 ```
+
+### 0.11.0: image and audio content (#40)
+
+- `(make-image-content data mime-type &key annotations)` and `make-audio-content`: content blocks for tool results, prompts and sampling messages. `data` is a vector of octets, or a string that is base64 already. `annotations` is an `mcp-annotations` or a JSON object.
+
+```lisp
+(list (mcp-protocol:make-text-content "The chart")
+      (mcp-protocol:make-image-content png-octets "image/png"))
+```
