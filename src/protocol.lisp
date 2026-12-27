@@ -72,13 +72,14 @@ ROUND(TIMEOUT * units) from a later start always counts as timed out."
       (floor (* timeout internal-time-units-per-second))))
 
 (defun %rpc-call (client method params &key timeout)
-  "Send request METHOD through rpc-protocol; an RPC-ERROR becomes an MCP-ERROR.
+  "Send request METHOD through rpc-protocol, in a :CLIENT span; an RPC-ERROR becomes
+an MCP-ERROR.
 0.4.0 (#14): with TIMEOUT (seconds), the id is a client-chosen \"mcp-N\"; when
 the call fails with an RPC-TIMEOUT, or with any RPC-ERROR after at least TIMEOUT
 seconds, the request is cancelled (notifications/cancelled, reason \"timeout\"; a
-failed notify is ignored) and MCP-TIMEOUT is signalled instead. The id and clock
-are taken inside the RETRY restart, so a RETRY sends a fresh request. Without
-TIMEOUT the transport chooses the id, as in 0.3."
+failed notify is only logged) and MCP-TIMEOUT is signalled instead. The id and
+clock are taken inside the RETRY restart, so a RETRY sends a fresh request.
+Without TIMEOUT the transport chooses the id, as in 0.3."
   (when timeout
     (check-type timeout (real (0))))
   (with-mcp-restarts
@@ -87,41 +88,45 @@ TIMEOUT the transport chooses the id, as in 0.3."
                       (%ensure-params params)))
           (id (and timeout (%next-client-request-id client)))
           (start (get-internal-real-time)))
-      (handler-case
-          (rpc-protocol:rpc-call method params :transport (%client-transport client)
-                                               :timeout timeout :id id)
-        (rpc-protocol:rpc-error (c)
-          (cond
-            ((and timeout (or (typep c 'rpc-protocol:rpc-timeout)
-                              ;; a transport that does not name its timeouts
-                              (%timed-out-p start timeout)))
-             ;; The rule: a notify failure while cancelling is ignored (the
-             ;; peer may be gone); the timeout is what the caller must see.
-             (handler-case (mcp-cancel client :request-id id :reason "timeout")
-               (error () nil))
-             (error 'mcp-timeout
-                    :method method :seconds timeout :request-id id
-                    :message (format nil "~a timed out after ~a s" method timeout)
-                    :data (rpc-protocol:rpc-error-data c)
-                    :cause c))
-            (t
-             (error 'mcp-error
-                    :message (rpc-protocol:rpc-error-message c)
-                    :code (rpc-protocol:rpc-error-code c)
-                    :data (rpc-protocol:rpc-error-data c)
-                    :cause c))))))))
+      (%with-method-span (method params :client id)
+                         (handler-case
+                             (rpc-protocol:rpc-call method params :transport (%client-transport client)
+                                                                  :timeout timeout :id id)
+                           (rpc-protocol:rpc-error (c)
+                             (cond
+                               ((and timeout (or (typep c 'rpc-protocol:rpc-timeout)
+                                                 ;; a transport that does not name its timeouts
+                                                 (%timed-out-p start timeout)))
+                                ;; The rule: a notify failure while cancelling is not signalled
+                                ;; (the peer may be gone); the timeout is what the caller must see.
+                                (handler-case (mcp-cancel client :request-id id :reason "timeout")
+                                  (error (e)
+                                    (log-protocol:warn "cancel of a timed-out request not sent"
+                                                       :method method :id id :condition (%condition-type e))))
+                                (error 'mcp-timeout
+                                       :method method :seconds timeout :request-id id
+                                       :message (format nil "~a timed out after ~a s" method timeout)
+                                       :data (rpc-protocol:rpc-error-data c)
+                                       :cause c))
+                               (t
+                                (error 'mcp-error
+                                       :message (rpc-protocol:rpc-error-message c)
+                                       :code (rpc-protocol:rpc-error-code c)
+                                       :data (rpc-protocol:rpc-error-data c)
+                                       :cause c)))))))))
 
 (defun %rpc-notify (client method params)
   (with-mcp-restarts
-    (handler-case
-        (rpc-protocol:rpc-notify method (%ensure-params params)
-                                 :transport (%client-transport client))
-      (rpc-protocol:rpc-error (c)
-        (error 'mcp-error
-               :message (rpc-protocol:rpc-error-message c)
-               :code (rpc-protocol:rpc-error-code c)
-               :data (rpc-protocol:rpc-error-data c)
-               :cause c)))))
+    (%with-method-span (method params :client nil)
+                       (handler-case
+                           (rpc-protocol:rpc-notify method (%ensure-params params)
+                                                    :transport (%client-transport client))
+                         (rpc-protocol:rpc-error (c)
+                           (error 'mcp-error
+                                  :message (rpc-protocol:rpc-error-message c)
+                                  :code (rpc-protocol:rpc-error-code c)
+                                  :data (rpc-protocol:rpc-error-data c)
+                                  :cause c))))))
 
 (defun make-text-content (text)
   (json-object "type" "text" "text" (if (stringp text) text (princ-to-string text))))
@@ -467,6 +472,7 @@ the era as it was, so a later call tries both again."
                                                  'rpc-protocol:rpc-transport-error)
                                     (return-from answer c)))))
                            (return-from mcp-initialize (discover version))))))
+         (log-protocol:info "server/discover refused" :code (mcp-error-code refusal))
          (if (and (eql (mcp-error-code refusal) +mcp-error-unsupported-protocol-version+)
                   (not (equal version +mcp-protocol-version+))
                   (member +mcp-protocol-version+ (%supported-from-error refusal)
@@ -569,10 +575,12 @@ signals MCP-ERROR; DISPATCH-MCP-METHOD answers input_required."
       ;; unwound only for an error that becomes the result
       (handler-bind ((error (lambda (e)
                               (unless (typep e 'mcp-error)
-                                (return-from call-tool
-                                  (tool-result
-                                   (list (make-text-content (format nil "~a" e)))
-                                   :is-error t))))))
+                                progn
+                                  (log-protocol:warn "tool failed" :tool name :id *mcp-request-id*
+                                                                   :condition (%condition-type e))
+                                  (return-from call-tool
+                                    (tool-result (list (make-text-content (format nil "~a" e)))
+                                                 :is-error t))))))
         (%coerce-tool-result (funcall fn arguments))))))
 
 (defmethod list-resources ((server mcp-server) &key cursor)
@@ -839,9 +847,12 @@ logging/setLevel tells the server."
 (defun dispatch-mcp-method (server method params)
   "HANDLER for rpc-serve. METHOD is a string. Returns a JSON-able result. With
 *MCP-REQUEST-ID* bound to the request's id, *MCP-CANCEL-TOKEN* is its cancel token
-meanwhile (0.12.0)."
-  (%call-cancelable server method
-                    (lambda () (%dispatch-mcp-method server method params))))
+meanwhile (0.12.0). Runs in a :SERVER span (0.13.0)."
+  (%with-method-span (method params :server *mcp-request-id*)
+                     (%mark-tool-error
+                      method
+                      (%call-cancelable server method
+                                        (lambda () (%dispatch-mcp-method server method params))))))
 
 (defun serve-mcp (server &key (transport rpc-protocol:*rpc-transport*))
   (rpc-protocol:rpc-serve

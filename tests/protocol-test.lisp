@@ -142,7 +142,7 @@
 ;;; #49: a failed connection says nothing about the server's era
 
 (defclass flaky-transport (rpc-protocol:rpc-transport)
-  ((failures :initarg :failures :accessor flaky-failures
+  ((failures :initarg :failures :initform '() :accessor flaky-failures
              :documentation "Condition designators, signalled one per call before any answer.")
    (server :initarg :server :reader flaky-server)
    (legacy :initarg :legacy :initform nil :reader flaky-legacy)

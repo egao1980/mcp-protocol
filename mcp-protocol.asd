@@ -12,13 +12,18 @@
                ;; 0.8.0 (#31): the server lock
                (:version "concurrency-protocol" "0.1.0")
                ;; 0.12.0 (#25): the cancel token of a running request
-               (:version "event-protocol" "0.10.0"))
+               (:version "event-protocol" "0.10.0")
+               ;; 0.13.0 (#45, #50): a span per method, its context in _meta; what fails unseen
+               (:version "log-protocol" "0.4.0")
+               (:version "telemetry-protocol" "0.9.0"))
   :properties (:cl-repo (:ci (:with ("dissect"))))
   :serial t
   :pathname "src"
   :components ((:file "package")
                (:file "conditions")
                (:file "types")
+               ;; 0.13.0 (#50)
+               (:file "trace")
                (:file "features")
                (:file "protocol")
                ;; 0.4.0 (#14)
@@ -47,7 +52,9 @@
                (:file "hardening-test")
                ;; 0.9.0 (#34)
                (:file "sampling-readers-test")
-               (:file "cancel-test"))
+               (:file "cancel-test")
+               ;; 0.13.0 (#45, #50)
+               (:file "trace-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

@@ -155,30 +155,34 @@ MCP-PAGINATION-ERROR; its CONTINUE restart returns the tools collected so far."
 
 ;;; --- 3. messages the server sends ---------------------------------------------
 
-(defmacro %dropping-errors (&body body)
-  "Run BODY; an ERROR is dropped (→ NIL). Only for notification handling, which
-the rule says has no answer and must not signal out."
+(defmacro %dropping-errors ((handler method) &body body)
+  "Run BODY; an ERROR is logged and dropped (→ NIL). Only for notification handling,
+which the rule says has no answer and must not signal out. HANDLER names the
+function that failed, METHOD the notification."
   `(handler-case (progn ,@body)
-     (error () nil)))
+     (error (c)
+       (log-protocol:warn "notification handler failed"
+                          :handler ,handler :method ,method :condition (%condition-type c))
+       nil)))
 
 (defun mcp-client-handle-notification (client method params)
   "Built-in handling of the server notification METHOD, then the notification
-hook. Errors in a handler or the hook are dropped. → T."
+hook. Errors in a handler or the hook are logged and dropped. → T."
   (cond
     ((equal method "notifications/tools/list_changed")
      ;; Bumped before any user code runs, so a failing callback cannot undo it.
      (incf (mcp-client-tools-generation client))
      (let ((fn (mcp-client-on-tools-changed client)))
        (when fn
-         (%dropping-errors (funcall fn client)))))
+         (%dropping-errors ("on-tools-changed" method) (funcall fn client)))))
     ((equal method "notifications/message")
-     (%dropping-errors
+     (%dropping-errors ("log-handler" method)
        (mcp-log client
                 (%json-value (param params "level"))
                 (%json-value (param params "data"))
                 :logger (%json-value (param params "logger")))))
     ((equal method "notifications/progress")
-     (%dropping-errors
+     (%dropping-errors ("progress-handler" method)
        (send-progress client
                       (%json-value (param params "progress"))
                       :progress-token (%json-value (param params "progressToken"))
@@ -186,7 +190,7 @@ hook. Errors in a handler or the hook are dropped. → T."
                       :message (%json-value (param params "message"))))))
   (let ((hook (mcp-client-notification-hook client)))
     (when hook
-      (%dropping-errors (funcall hook client method params))))
+      (%dropping-errors ("notification-hook" method) (funcall hook client method params))))
   t)
 
 (defun %client-method-not-found (method)
