@@ -149,6 +149,66 @@
       (ok (eq :legacy (mcp-protocol:mcp-client-era client)))
       (ok (equal "2025-11-25" (gethash "protocolVersion" init))))))
 
+;;; #49: a failed connection says nothing about the server's era
+
+(defclass flaky-transport (rpc-protocol:rpc-transport)
+  ((failures :initarg :failures :accessor flaky-failures
+             :documentation "Condition designators, signalled one per call before any answer.")
+   (server :initarg :server :reader flaky-server)
+   (legacy :initarg :legacy :initform nil :reader flaky-legacy)
+   (methods :initform '() :accessor flaky-methods)))
+
+(defmethod rpc-protocol:backend-rpc-notify ((transport flaky-transport) method params)
+  (declare (ignore params))
+  (push method (flaky-methods transport))
+  t)
+
+(defmethod rpc-protocol:backend-rpc-call ((transport flaky-transport) method params
+                                          &key &allow-other-keys)
+  (push method (flaky-methods transport))
+  (let ((failure (pop (flaky-failures transport))))
+    (when failure (apply #'error failure)))
+  (when (string= method (if (flaky-legacy transport) "server/discover" "initialize"))
+    (error 'rpc-protocol:rpc-error :code -32601 :message "no such method"))
+  (mcp-protocol:dispatch-mcp-method (flaky-server transport) method params))
+
+(defun %flaky-client (&rest args)
+  "→ (values CLIENT TRANSPORT); ARGS go to the FLAKY-TRANSPORT."
+  (let ((transport (apply #'make-instance 'flaky-transport :server (%echo-server) args)))
+    (values (make-instance 'mcp-protocol:mcp-client :transport transport) transport)))
+
+(deftest-parametrize failed-connection-leaves-the-era-open
+    ((failure legacy era)
+     ('(rpc-protocol:rpc-transport-error :message "connection refused") nil :modern)
+     ('(rpc-protocol:rpc-transport-error :message "connection refused") t :legacy)
+     ('(simple-error :format-control "no route") nil :modern)
+     ('(simple-error :format-control "no route") t :legacy))
+  (multiple-value-bind (client transport)
+      (%flaky-client :failures (list failure) :legacy legacy)
+    (ok (handler-case (progn (mcp-protocol:mcp-initialize client) nil)
+          (error () t)))
+    (ok (equal '("server/discover") (flaky-methods transport)))
+    (ok (eq :unknown (mcp-protocol:mcp-client-era client)))
+    (mcp-protocol:mcp-initialize client)
+    (ok (eq era (mcp-protocol:mcp-client-era client)))
+    (ok (= 1 (length (mcp-protocol:list-tools client))))))
+
+(deftest failed-fallback-leaves-the-era-open
+  (let ((client (%flaky-client
+                 :failures '((rpc-protocol:rpc-error :code -32602 :message "warming up")
+                             (rpc-protocol:rpc-error :code -32603 :message "warming up")))))
+    (ok (signals (mcp-protocol:mcp-initialize client) 'mcp-protocol:mcp-error))
+    (ok (eq :unknown (mcp-protocol:mcp-client-era client)))
+    (mcp-protocol:mcp-initialize client)
+    (ok (eq :modern (mcp-protocol:mcp-client-era client)))))
+
+(deftest failed-discover-of-a-modern-client
+  (let ((client (%flaky-client
+                 :failures '((rpc-protocol:rpc-transport-error :message "refused")))))
+    (setf (mcp-protocol:mcp-client-era client) :modern)
+    (ok (signals (mcp-protocol:mcp-discover client) 'mcp-protocol:mcp-error))
+    (ok (eq :modern (mcp-protocol:mcp-client-era client)))))
+
 (defun %modern-meta ()
   (mcp-protocol:json-object
    "io.modelcontextprotocol/protocolVersion" "2026-07-28"

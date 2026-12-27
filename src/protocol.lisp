@@ -349,6 +349,19 @@ EXTRA's (server-owned keys win). OWN itself is not written to."
 
 ;;; --- discover / initialize / ping / cancel --------------------------------
 
+(defun %call-with-era (client era thunk)
+  "THUNK with CLIENT in ERA. A non-local exit puts era and version back: a server
+that did not answer said nothing about its era (0.13.0, #49)."
+  (let ((old-era (mcp-client-era client))
+        (old-version (mcp-client-protocol-version client))
+        (done nil))
+    (setf (mcp-client-era client) era)
+    (unwind-protect (multiple-value-prog1 (funcall thunk)
+                      (setf done t))
+      (unless done
+        (setf (mcp-client-era client) old-era
+              (mcp-client-protocol-version client) old-version)))))
+
 (defgeneric mcp-discover (peer &key protocol-version capabilities client-info))
 
 (defmethod mcp-discover ((server mcp-server) &key protocol-version capabilities client-info)
@@ -366,16 +379,18 @@ EXTRA's (server-owned keys win). OWN itself is not written to."
      (%server-result-meta server))))
 
 (defmethod mcp-discover ((client mcp-client) &key protocol-version capabilities client-info)
-  (when protocol-version
-    (setf (mcp-client-protocol-version client) protocol-version))
   (when client-info
     (setf (mcp-peer-name client) (or (param client-info "name") (mcp-peer-name client))
           (mcp-peer-version client) (or (param client-info "version")
                                         (mcp-peer-version client))))
   (when capabilities
     (setf (mcp-client-client-capabilities client) capabilities))
-  (setf (mcp-client-era client) :modern)
-  (let ((result (%rpc-call client "server/discover" (json-object))))
+  (let ((result (%call-with-era
+                 client :modern
+                 (lambda ()
+                   (when protocol-version
+                     (setf (mcp-client-protocol-version client) protocol-version))
+                   (%rpc-call client "server/discover" (json-object))))))
     (setf (mcp-client-server-info client)
           (or (param (param result "_meta") "io.modelcontextprotocol/serverInfo")
               (param result "serverInfo"))
@@ -426,36 +441,37 @@ EXTRA's (server-owned keys win). OWN itself is not written to."
 
 (defmethod mcp-initialize ((client mcp-client) &key protocol-version capabilities
                                                  client-info server-info)
+  "Connect CLIENT. With era :UNKNOWN: server/discover, and initialize when the
+server answers that with an error. A connection that fails is signalled and leaves
+the era as it was, so a later call tries both again."
   (declare (ignore server-info))
-  (ecase (mcp-client-era client)
-    (:legacy
-     (%legacy-initialize client :protocol-version (or protocol-version
-                                                      +mcp-legacy-protocol-version+)
-                         :capabilities capabilities :client-info client-info))
-    (:modern
-     (mcp-discover client :protocol-version (or protocol-version +mcp-protocol-version+)
-                   :capabilities capabilities :client-info client-info))
-    (:unknown
-     (handler-case
-         (mcp-discover client :protocol-version (or protocol-version +mcp-protocol-version+)
-                       :capabilities capabilities :client-info client-info)
-       (mcp-error (c)
-         (when (eql (mcp-error-code c) +mcp-error-unsupported-protocol-version+)
-           (let ((retry (find +mcp-protocol-version+ (%supported-from-error c)
-                              :test #'string=)))
-             (when (and retry (not (equal retry (or protocol-version
-                                                    +mcp-protocol-version+))))
-               (return-from mcp-initialize
-                 (mcp-discover client :protocol-version retry
-                               :capabilities capabilities
-                               :client-info client-info)))))
-         ;; Any other discover failure (FastMCP 3 uses -32602, not -32601) → initialize.
-         (setf (mcp-client-era client) :legacy
-               (mcp-client-protocol-version client) +mcp-legacy-protocol-version+)
-         (%legacy-initialize client
-                             :protocol-version +mcp-legacy-protocol-version+
-                             :capabilities capabilities
-                             :client-info client-info))))))
+  (flet ((discover (version)
+           (mcp-discover client :protocol-version version
+                                :capabilities capabilities :client-info client-info))
+         (legacy (version)
+           (%legacy-initialize client :protocol-version version
+                                      :capabilities capabilities :client-info client-info)))
+    (ecase (mcp-client-era client)
+      (:legacy (legacy (or protocol-version +mcp-legacy-protocol-version+)))
+      (:modern (discover (or protocol-version +mcp-protocol-version+)))
+      (:unknown
+       (let* ((version (or protocol-version +mcp-protocol-version+))
+              (refusal (block answer
+                         ;; HANDLER-BIND: a failed connection keeps its RETRY
+                         (handler-bind
+                             ((mcp-error
+                                (lambda (c)
+                                  (unless (typep (mcp-error-cause c)
+                                                 'rpc-protocol:rpc-transport-error)
+                                    (return-from answer c)))))
+                           (return-from mcp-initialize (discover version))))))
+         (if (and (eql (mcp-error-code refusal) +mcp-error-unsupported-protocol-version+)
+                  (not (equal version +mcp-protocol-version+))
+                  (member +mcp-protocol-version+ (%supported-from-error refusal)
+                          :test #'string=))
+             (discover +mcp-protocol-version+)
+             ;; Any other refusal (FastMCP 3 uses -32602, not -32601) → initialize.
+             (legacy +mcp-legacy-protocol-version+)))))))
 
 (defgeneric mcp-ping (peer &key)
   (:method ((server mcp-server) &key)
