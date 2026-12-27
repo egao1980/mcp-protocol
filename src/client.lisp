@@ -44,7 +44,7 @@
 ;;;      anything else → nothing built in.
 ;;;      Then, for every method, MCP-CLIENT-NOTIFICATION-HOOK (lambda (client
 ;;;      method params)) when set. An error in a handler or the hook is not
-;;;      signalled out (a notification has no answer): it is dropped.
+;;;      signalled out (a notification has no answer): it is logged.
 ;;;      → T.
 ;;;    MCP-CLIENT-HANDLE-REQUEST CLIENT METHOD PARAMS → the result object:
 ;;;      ping → {}; sampling/createMessage → CREATE-MESSAGE; elicitation/create
@@ -68,13 +68,13 @@
 ;;;    TIMEOUT: TIMEOUT (seconds, a positive real, NIL = none) goes to
 ;;;    RPC-PROTOCOL:RPC-CALL :TIMEOUT with a client-chosen id "mcp-N" (N from
 ;;;    MCP-CLIENT-REQUEST-COUNTER, from 1; strings, so they never collide with a
-;;;    transport's integer counter). When the call fails with an RPC-ERROR
-;;;    after at least TIMEOUT seconds (transports name their timeouts
-;;;    differently, so the elapsed time decides), the client sends
+;;;    transport's integer counter). When the call fails with an
+;;;    RPC-PROTOCOL:RPC-TIMEOUT, or with another RPC-ERROR after at least
+;;;    TIMEOUT seconds, the client sends
 ;;;    notifications/cancelled {"requestId": "mcp-N", "reason": "timeout"} and
 ;;;    signals MCP-TIMEOUT (an MCP-ERROR: method, seconds, request id; code
 ;;;    -32001; message "<method> timed out after S s"). A notify failure while
-;;;    cancelling is ignored. The input_required retry of CALL-TOOL gets the
+;;;    cancelling is logged. The input_required retry of CALL-TOOL gets the
 ;;;    same timeout.
 
 (defparameter +max-tool-pages+ 100
